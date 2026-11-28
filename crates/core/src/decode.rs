@@ -23,7 +23,7 @@ use teyvatme_protocol::{
 };
 use tokio::sync::mpsc;
 
-use crate::player_data::{CollectionPart, PlayerData, RoutinePart};
+use crate::player_data::{CollectionPart, LoneList, PlayerData, RoutinePart};
 
 /// What the sniffer thread sends back.
 ///
@@ -711,6 +711,10 @@ pub fn apply_commands(
                 } else if let Some(list) = player_data.apply_lone_list(&records) {
                     tracing::info!(?list, "Found a lone list");
                     applied.routine = true;
+                    if list == LoneList::Namecards {
+                        // Live batches carry it: have the sender look.
+                        applied.live_updates += 1;
+                    }
                 } else if let Some(count) = player_data.apply_tribal_chapters(&records) {
                     tracing::info!(count, "Found the tribal chapters");
                     applied.routine = true;

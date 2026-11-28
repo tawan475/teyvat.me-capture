@@ -2,6 +2,12 @@
 
 Each release's section is its GitHub release notes (`.github/workflows/release.yaml`).
 
+## 1.18.7
+
+- The namecards you own now reach teyvat.me a few seconds after you open
+  the namecard picker, through live sync. Before, they waited for the
+  upload at logout. With live sync off they still go at logout.
+
 ## 1.18.6
 
 - The namecards you own are now exported (`gi_wardrobe.namecards`), and

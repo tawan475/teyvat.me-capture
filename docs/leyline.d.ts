@@ -446,7 +446,8 @@ export interface GiWardrobe {
    * [shipped 1.18.6] Owned namecards: item ids (210001...), ascending, unique.
    * The game sends the list only when the player opens the namecard picker
    * (Profile, edit namecard), so absent means "not seen in this login", never
-   * "owns none". An account with fewer than 3 cards is left out. Snapshots only.
+   * "owns none". An account with fewer than 3 cards is left out. In snapshots,
+   * and from 1.18.7 in live sync as the whole list (`gi_wardrobe.namecards`).
    */
   namecards?: GameId[]
 }
@@ -625,7 +626,7 @@ export interface GiCapture {
    * `upload.finalBatch` gets a final batch instead (`LeylineDelta.end`); it still gets the logout
    * snapshot when a part no batch carries changed during the login (achievement progress,
    * exploration, the Serenitea Pot, collections other than the quests, the wardrobe other than
-   * the teams, `gi_player.gameData`, an item without a `gi_guid`, a key no batch path names) or
+   * the teams and the namecards, `gi_player.gameData`, an item without a `gi_guid`, a key no batch path names) or
    * when it refused the final batch. It also still gets the logout snapshot when Capture cannot
    * tell what changed (a session resumed from a hand-over without that record), when the final
    * batch would be too large, when the account UID is unknown, and when endgame records
@@ -729,6 +730,7 @@ export interface DeltaSum {
  *   gi_anecdotes.unlockedAreas|reward|wish            that value; del
  *   gi_tasks.<part>                                   that part whole; del
  *   gi_wardrobe.teams|currentTeam                     the saved teams whole / the slot in use; del
+ *   gi_wardrobe.namecards                             the owned namecards whole (1.18.7); del
  *   quests.<id>                                       a parent quest: 1 finished, 0 accepted; del
  * Unknown paths are ignored, never an error.
  */

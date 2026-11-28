@@ -299,7 +299,9 @@ impl Unbatched {
                     !items.is_empty()
                 }
                 "gi_collections" => hash.object_except(value, &["quests"], Some("monstersSeen")),
-                "gi_wardrobe" => hash.object_except(value, &["teams", "currentTeam"], None),
+                "gi_wardrobe" => {
+                    hash.object_except(value, &["teams", "currentTeam", "namecards"], None)
+                }
                 _ => {
                     hash.value(value);
                     !value.is_null() && value.as_object().is_none_or(|map| !map.is_empty())
@@ -536,9 +538,11 @@ impl Keyed {
             }
         }
         // The saved teams whole and the team in use (1.17.1): the parts of
-        // the wardrobe that move within a session.
+        // the wardrobe that move within a session. The owned namecards whole
+        // too (1.18.7): the game sends them only when the picker is opened,
+        // mid-session, so a snapshot alone would hold them until logout.
         if let Some(wardrobe) = good.get("gi_wardrobe").and_then(Value::as_object) {
-            for part in ["teams", "currentTeam"] {
+            for part in ["teams", "currentTeam", "namecards"] {
                 if let Some(value) = wardrobe.get(part) {
                     entries.insert(path(&["gi_wardrobe", part]), value.clone());
                 }
@@ -682,13 +686,17 @@ fn item_field_changes(at: &Path, old: &Value, new: &Value) -> Vec<Change> {
 
 /// Whether a batch holds an "important" change (plan §4.3): a character's
 /// level, ascension, talent, constellation or a new character; a weapon's
-/// level, ascension or refinement; an artifact's level; a new 5★ item.
+/// level, ascension or refinement; an artifact's level; a new 5★ item. Also
+/// the owned namecards (1.18.7): the player opened the picker to see them.
 pub fn is_important(changes: &[Change], new: &Keyed) -> bool {
     changes.iter().any(|change| {
         let at = change.path();
         match (change, at[0].as_str(), at.get(2).map(String::as_str)) {
             (Change::Del(..), ..) => false,
             (_, "characters", _) => true,
+            (Change::Set(..), "gi_wardrobe", _) if at.get(1).is_some_and(|p| p == "namecards") => {
+                true
+            }
             (Change::Set(..), "weapons", Some("level" | "ascension" | "refinement")) => true,
             (Change::Set(..), "artifacts", Some("level")) => true,
             (Change::Add(_, item), "artifacts", None) => item["rarity"] == json!(5),
@@ -999,6 +1007,44 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn owned_namecards_go_whole_and_at_once() {
+        let wardrobe = |cards: Option<&[u32]>| {
+            let mut value = json!({
+                "gi_wardrobe": { "gliders": { "owned": [140_001], "worn": {} } }
+            });
+            if let Some(cards) = cards {
+                value["gi_wardrobe"]["namecards"] = json!(cards);
+            }
+            keyed(good(value))
+        };
+        // The picker opened mid-session: the base had no list.
+        let none = wardrobe(None);
+        let first = wardrobe(Some(&[210_001, 210_002, 210_003]));
+        let changes = diff(&none, &first);
+        assert_eq!(
+            changes,
+            vec![Change::Set(
+                path(&["gi_wardrobe", "namecards"]),
+                json!([210_001, 210_002, 210_003])
+            )]
+        );
+        assert!(is_important(&changes, &first));
+        // The same list again is no change; one more card is the whole list.
+        assert!(diff(&first, &wardrobe(Some(&[210_001, 210_002, 210_003]))).is_empty());
+        let more = wardrobe(Some(&[210_001, 210_002, 210_003, 210_004]));
+        assert_eq!(
+            diff(&first, &more),
+            vec![Change::Set(
+                path(&["gi_wardrobe", "namecards"]),
+                json!([210_001, 210_002, 210_003, 210_004])
+            )]
+        );
+        // Teams moving stay an ordinary change.
+        let team = [Change::Set(path(&["gi_wardrobe", "currentTeam"]), json!(2))];
+        assert!(!is_important(&team, &more));
     }
 
     #[test]
@@ -1350,6 +1396,7 @@ mod tests {
             &|v: &mut Value| {
                 v["gi_wardrobe"]["teams"] = json!({ "1": { "name": "x", "characters": [] } })
             },
+            &|v: &mut Value| v["gi_wardrobe"]["namecards"] = json!([210_001, 210_002, 210_003]),
             &|v: &mut Value| v["gi_tasks"]["respawns"] = json!({}),
             &|v: &mut Value| v["gi_events"]["1"]["end"] = json!(10),
             &|v: &mut Value| v["gi_miliastra"]["level"] = json!(4),
