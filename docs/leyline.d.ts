@@ -874,5 +874,5 @@ export type GiOffPart =
   | 'gi_teapot'
   | 'gi_events'
   | 'gi_miliastra'
-  /** [unreleased] Off by default until the user decides otherwise. */
+  /** [unreleased] On by default; a user can switch it off. */
   | 'gi_chests'

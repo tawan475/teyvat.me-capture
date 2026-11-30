@@ -300,7 +300,7 @@
     <string name="share_part_miliastra">Астральный предел</string>
     <string name="share_part_miliastra_line">Полученные образы</string>
     <string name="share_part_chests">Сундуки</string>
-    <string name="share_part_chests_line">Увиденные и открытые сундуки и где они. Только при выгрузке, не в сохранённых файлах</string>
+    <string name="share_part_chests_line">Увиденные и открытые сундуки, где они и что из них выпало. Только при выгрузке, не в сохранённых файлах</string>
     <string name="update_mode_label">Когда выходит новая версия</string>
     <string name="update_mode_install">Устанавливать самому</string>
     <string name="update_mode_install_line">Скачивает и проверяет; нажмите «Установить сейчас»</string>

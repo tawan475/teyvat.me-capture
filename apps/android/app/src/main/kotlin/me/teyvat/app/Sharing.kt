@@ -31,7 +31,7 @@ enum class SharePart(val key: String, @StringRes val title: Int, @StringRes val 
     Teapot("gi_teapot", R.string.share_part_teapot, R.string.share_part_teapot_line),
     Events("gi_events", R.string.share_part_events, R.string.share_part_events_line),
     Miliastra("gi_miliastra", R.string.share_part_miliastra, R.string.share_part_miliastra_line),
-    /** `gi_chests`: tracker uploads only. Opt-in while [CHESTS_DEFAULT_ON] is false; no preset changes it. */
+    /** `gi_chests`: tracker uploads only. As [CHESTS_DEFAULT_ON] until the user picks; no preset changes it. */
     Chests("gi_chests", R.string.share_part_chests, R.string.share_part_chests_line),
     ;
 
@@ -46,32 +46,49 @@ enum class SharePart(val key: String, @StringRes val title: Int, @StringRes val 
 
         /**
          * Whether the chests ([Chests]) are shared on an install that never touched the switch, new or
-         * existing: the user's call before they ship (off until then). Equal to the desktop's
-         * `teyvatme_core::sharing::CHESTS_DEFAULT_ON`.
+         * existing (the user's call, 2026-11-30: on; they go only to tracker uploads). Equal to the
+         * desktop's `teyvatme_core::sharing::CHESTS_DEFAULT_ON`.
          */
-        const val CHESTS_DEFAULT_ON = false
+        const val CHESTS_DEFAULT_ON = true
 
         /**
-         * The saved set's word for "the chests are shared" while [CHESTS_DEFAULT_ON] is false (a name in the
-         * set says a part is off). Handed to the native side with the names; never in `gi_off`.
+         * The saved set's word for "the user switched the chests on", kept while [CHESTS_DEFAULT_ON] is false
+         * (a name in the set says a part is off). Handed to the native side with the names; never in `gi_off`.
          */
         const val CHESTS_ON = "+gi_chests"
+
+        /**
+         * The saved set's word for "the user switched the chests off", kept while [CHESTS_DEFAULT_ON] is
+         * true. A bare `gi_chests` in a saved set is ignored: this branch's builds from before the default
+         * was decided saved it for everyone who had not switched the chests on, touched or not. Never in
+         * `gi_off`; the native side is told `gi_chests`.
+         */
+        const val CHESTS_OFF = "-gi_chests"
 
         /** "Builds only": the four build sections and the account numbers, nothing else (the chests as they are). */
         val BUILDS_ONLY_OFF: Set<String> =
             entries.filter { it !in GROUPS[0].second && it != Numbers && it != Chests }.map { it.key }.toSet()
 
-        /** Whether [part] is off in a saved set. */
-        fun isOff(part: SharePart, off: Set<String>): Boolean =
-            part.key in off || (part == Chests && !CHESTS_DEFAULT_ON && CHESTS_ON !in off)
+        /** Whether [part] is off in a saved set (for the chests, only the user's word counts). */
+        fun isOff(part: SharePart, off: Set<String>): Boolean = when (part) {
+            Chests -> CHESTS_OFF in off || (!CHESTS_DEFAULT_ON && CHESTS_ON !in off)
+            else -> part.key in off
+        }
 
         /** The parts that are off, in the contract's order (unknown names dropped). */
         fun off(off: Set<String>): List<SharePart> = entries.filter { isOff(it, off) }
 
-        /** The saved set for these parts off: their names, and [CHESTS_ON] when the chests are shared. */
+        /**
+         * The saved set for these parts off: their names, and for the chests the word for the user's choice
+         * when it is not the default ([CHESTS_OFF] or [CHESTS_ON]).
+         */
         fun saved(offKeys: Set<String>): Set<String> {
-            val keys = entries.filter { it.key in offKeys }.map { it.key }.toSet()
-            return if (!CHESTS_DEFAULT_ON && Chests.key !in keys) keys + CHESTS_ON else keys
+            val keys = entries.filter { it != Chests && it.key in offKeys }.map { it.key }.toSet()
+            val chestsOff = Chests.key in offKeys
+            return keys + listOfNotNull(
+                CHESTS_OFF.takeIf { CHESTS_DEFAULT_ON && chestsOff },
+                CHESTS_ON.takeIf { !CHESTS_DEFAULT_ON && !chestsOff },
+            )
         }
 
         /** The saved set with one switch flipped. */

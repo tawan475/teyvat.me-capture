@@ -54,23 +54,26 @@ pub enum Part {
     Events,
     Miliastra,
     /// `gi_chests`: the chests seen and opened, with where they are.
-    /// Tracker uploads only, never in a saved file. Opt-in while
-    /// [`CHESTS_DEFAULT_ON`] is false; the presets leave it as it is.
+    /// Tracker uploads only, never in a saved file. As
+    /// [`CHESTS_DEFAULT_ON`] until the user picks; the presets leave it as
+    /// it is.
     Chests,
 }
 
 /// Whether the chests switch ([`Part::Chests`]) is on for an install that
-/// never touched it, new or existing: positions with times are the most
-/// sensitive thing Capture exports, so this is the user's call before the
-/// chests ship (2026-11-30: off until then).
-pub const CHESTS_DEFAULT_ON: bool = false;
+/// never touched it, new or existing (the user's call, 2026-11-30: on; the
+/// chests go only to tracker uploads).
+pub const CHESTS_DEFAULT_ON: bool = true;
 
-/// The saved setting's word for "the chests are shared" while
-/// [`CHESTS_DEFAULT_ON`] is false: a name in the saved list says a part is
-/// off, so a default of off needs a word for on. Only in saved settings and
-/// the Android hand-over, never in `gi_off`; an older build skips it like
-/// any name it does not know.
+/// The saved setting's word for "the user switched the chests on", kept
+/// while [`CHESTS_DEFAULT_ON`] is false (with a default of on, on is not
+/// saved). Only in saved settings and the Android hand-over, never in
+/// `gi_off`; an older build skips it like any name it does not know.
 pub const CHESTS_ON: &str = "+gi_chests";
+
+/// The saved setting's word for "the user switched the chests off", kept
+/// while [`CHESTS_DEFAULT_ON`] is true. Never in `gi_off`.
+pub const CHESTS_OFF: &str = "-gi_chests";
 
 impl Part {
     pub const ALL: [Part; 17] = [
@@ -131,14 +134,17 @@ impl Part {
 }
 
 /// The parts switched off (the saved setting). Everything is shared until
-/// something is switched off, which is what uploads always did, except the
-/// chests while [`CHESTS_DEFAULT_ON`] is false.
+/// something is switched off, which is what uploads always did; the chests
+/// start as [`CHESTS_DEFAULT_ON`].
 ///
 /// Saved as the parts' [`Part::name`]s, the contract's own strings, and read
 /// leniently: a name this build does not know (one a newer build added, or
 /// a part that was folded into another) is skipped, so a settings file
-/// never fails to load over it. With the chests off by default, a list
-/// without [`CHESTS_ON`] has them off.
+/// never fails to load over it. The chests switch is saved only as the
+/// user's choice against the default ([`CHESTS_OFF`] or [`CHESTS_ON`]); a
+/// bare `gi_chests` in a saved list is ignored: builds of this branch
+/// before the default was decided wrote it for everyone who had not
+/// switched the chests on, touched or not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PartsOff(BTreeSet<Part>);
 
@@ -151,15 +157,30 @@ impl Default for PartsOff {
 
 impl Serialize for PartsOff {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let on = (!CHESTS_DEFAULT_ON && self.is_shared(Part::Chests)).then_some(CHESTS_ON);
-        serializer.collect_seq(self.off().map(Part::name).chain(on))
+        let chests = match (CHESTS_DEFAULT_ON, self.is_shared(Part::Chests)) {
+            (true, false) => Some(CHESTS_OFF),
+            (false, true) => Some(CHESTS_ON),
+            _ => None,
+        };
+        serializer.collect_seq(
+            self.off()
+                .filter(|part| *part != Part::Chests)
+                .map(Part::name)
+                .chain(chests),
+        )
     }
 }
 
 impl<'de> Deserialize<'de> for PartsOff {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let names = Vec::<String>::deserialize(deserializer)?;
-        Ok(Self::from_names(names.iter().map(String::as_str)))
+        let chests = Part::Chests.name();
+        Ok(Self::from_names(
+            names
+                .iter()
+                .map(String::as_str)
+                .filter(|name| *name != chests),
+        ))
     }
 }
 
@@ -211,19 +232,21 @@ impl PartsOff {
     }
 
     /// From `gi_off`-style names; a name this build does not know is
-    /// skipped (the Android app hands its setting over this way). While
-    /// [`CHESTS_DEFAULT_ON`] is false the chests are off unless the names
-    /// hold [`CHESTS_ON`] (and not `gi_chests`).
+    /// skipped (the Android app hands its setting over this way). The
+    /// chests are off when the names hold `gi_chests` or [`CHESTS_OFF`], on
+    /// when they hold [`CHESTS_ON`] (off wins), else as
+    /// [`CHESTS_DEFAULT_ON`].
     pub fn from_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut on = false;
+        let (mut on, mut chests_off) = (false, false);
         let mut off: BTreeSet<Part> = names
             .into_iter()
             .filter_map(|name| {
                 on |= name == CHESTS_ON;
+                chests_off |= name == CHESTS_OFF;
                 Part::from_name(name)
             })
             .collect();
-        if !CHESTS_DEFAULT_ON && !on {
+        if chests_off || (!CHESTS_DEFAULT_ON && !on) {
             off.insert(Part::Chests);
         }
         Self(off)
@@ -449,36 +472,42 @@ mod tests {
     }
 
     #[test]
-    fn the_chests_start_as_their_default_and_their_word_for_on_is_saved() {
-        // What follows is the default of off (the user decides before the
-        // chests ship); a default of on needs no word for on.
-        if CHESTS_DEFAULT_ON {
-            return;
-        }
-        // A new install, and a setting saved before the chests existed
-        // (one with parts off, and one with none): the chests are off.
+    fn the_chests_start_on_and_only_a_users_choice_is_saved() {
+        assert!(CHESTS_DEFAULT_ON);
+        // A new install, a setting saved before the chests existed (with
+        // parts off, and with none), and one saved by this branch's builds
+        // from before the default was decided, which wrote `gi_chests` for
+        // everyone who had not switched them on: the chests are on.
         for off in [
             PartsOff::default(),
             serde_json::from_str::<PartsOff>(r#"[]"#).unwrap(),
             serde_json::from_str::<PartsOff>(r#"["gi_teapot"]"#).unwrap(),
+            serde_json::from_str::<PartsOff>(r#"["gi_chests"]"#).unwrap(),
+            serde_json::from_str::<PartsOff>(r#"["gi_teapot","gi_chests"]"#).unwrap(),
+            serde_json::from_str::<PartsOff>(r#"["+gi_chests"]"#).unwrap(),
             PartsOff::from_names([]),
         ] {
-            assert!(off.is_off(Part::Chests), "{off:?}");
+            assert!(off.is_shared(Part::Chests), "{off:?}");
         }
-        assert_eq!(PartsOff::default().names(), ["gi_chests"]);
-        // Switched on, the setting says so in its saved form (never in
-        // gi_off), and reads back on.
+        assert!(PartsOff::default().names().is_empty());
+        assert_eq!(serde_json::to_string(&PartsOff::default()).unwrap(), "[]");
+        // Switched off: the saved form says so with its own word (never in
+        // gi_off, where the name is), and reads back off.
         let mut off = PartsOff::default();
-        off.set_shared(Part::Chests, true);
-        assert!(off.all_shared() && off.names().is_empty());
-        let saved = serde_json::to_string(&off).unwrap();
-        assert_eq!(saved, r#"["+gi_chests"]"#);
-        assert_eq!(serde_json::from_str::<PartsOff>(&saved).unwrap(), off);
-        // Switched off again: its name, not the word.
         off.set_shared(Part::Chests, false);
-        assert_eq!(serde_json::to_string(&off).unwrap(), r#"["gi_chests"]"#);
-        // Both: off wins.
-        assert!(PartsOff::from_names(["gi_chests", CHESTS_ON]).is_off(Part::Chests));
+        assert_eq!(off.names(), ["gi_chests"]);
+        let saved = serde_json::to_string(&off).unwrap();
+        assert_eq!(saved, r#"["-gi_chests"]"#);
+        assert_eq!(serde_json::from_str::<PartsOff>(&saved).unwrap(), off);
+        // Switched on again: nothing saved for it.
+        off.set_shared(Part::Chests, true);
+        assert_eq!(serde_json::to_string(&off).unwrap(), "[]");
+        // gi_off-style names (the Android hand-over, the replay's switch):
+        // the name is off, the word for off too; off wins over on.
+        assert!(PartsOff::from_names(["gi_chests"]).is_off(Part::Chests));
+        assert!(PartsOff::from_names([CHESTS_OFF]).is_off(Part::Chests));
+        assert!(PartsOff::from_names([CHESTS_OFF, CHESTS_ON]).is_off(Part::Chests));
+        assert!(PartsOff::from_names(["gi_teapot"]).is_shared(Part::Chests));
     }
 
     #[test]
@@ -495,7 +524,9 @@ mod tests {
             builds.preset_parts(),
             PartsOff::builds_only().preset_parts()
         );
-        let everything = all_shared().keeping_chests_of(&PartsOff::default());
+        let mut chests_off = PartsOff::default();
+        chests_off.set_shared(Part::Chests, false);
+        let everything = all_shared().keeping_chests_of(&chests_off);
         assert!(everything.is_off(Part::Chests));
         assert_eq!(everything.preset_parts(), all_shared());
     }

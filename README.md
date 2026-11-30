@@ -219,7 +219,7 @@ Some names keep irminsul's spelling on purpose, or must still be read in it:
   world, `seen` and `opened`, as tuples of at least 8 numbers (addition 1:
   the gadget id after them, and an opened chest's drops). Tracker
   uploads only (never a saved or copied file), never in a live batch, and
-  only with its Sharing switch on (`CHESTS_DEFAULT_ON`, off for now); the
+  only with its Sharing switch on (`CHESTS_DEFAULT_ON`: on); the
   17th `gi_off` name. Types in [`docs/leyline.d.ts`](docs/leyline.d.ts).
 
 </details>

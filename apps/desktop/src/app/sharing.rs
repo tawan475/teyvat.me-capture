@@ -61,7 +61,9 @@ fn part_holds(part: Part) -> &'static str {
         Part::Teapot => tr("Comfort of each realm, realm currency"),
         Part::Events => tr("Events running at login and their progress"),
         Part::Miliastra => tr("Cosmetics owned"),
-        Part::Chests => tr("Chests seen and opened, and where. Uploads only, never in saved files"),
+        Part::Chests => tr(
+            "Chests seen and opened, where, and what they gave. Uploads only, never in saved files",
+        ),
     }
 }
 

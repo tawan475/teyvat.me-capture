@@ -199,8 +199,8 @@ pub struct SavedAppState {
     #[serde(default)]
     pub update_mode: Option<UpdateMode>,
     /// Settings › Sharing: the parts tracker uploads leave out (none by
-    /// default: everything is shared, as before the switches, but the
-    /// chests while `teyvatme_core::sharing::CHESTS_DEFAULT_ON` is false).
+    /// default: everything is shared, as before the switches; the chests as
+    /// `teyvatme_core::sharing::CHESTS_DEFAULT_ON` until the user picks).
     #[serde(default)]
     pub sharing_off: teyvatme_core::sharing::PartsOff,
     /// The Custom preset's own set, kept while Everything or Builds only is
@@ -3081,14 +3081,27 @@ mod tests {
         assert_eq!(back.sharing_off, state.sharing_off);
         // A part this build does not have (the extras switch a develop
         // build once saved) is dropped, and the file still loads.
-        let names = r#"["gi_player.profile","gi_teapot","gi_chests"]"#;
+        let names = r#"["gi_player.profile","gi_teapot"]"#;
         assert!(saved.contains(names), "{saved}");
         let older = saved.replace(
             names,
-            r#"["gi_player.profile","gi_characters","gi_teapot","gi_chests"]"#,
+            r#"["gi_player.profile","gi_characters","gi_teapot"]"#,
         );
         let back: SavedAppState = ron::from_str(&older).unwrap();
         assert_eq!(back.sharing_off, state.sharing_off);
+        // The chests: on unless the user switched them off (a bare name
+        // from this branch's earlier builds is not a choice).
+        let earlier = saved.replace(names, r#"["gi_player.profile","gi_teapot","gi_chests"]"#);
+        let back: SavedAppState = ron::from_str(&earlier).unwrap();
+        assert!(back.sharing_off.is_shared(Part::Chests));
+        state.sharing_off.set_shared(Part::Chests, false);
+        let saved = ron::to_string(&state).unwrap();
+        assert!(
+            saved.contains(r#"["gi_player.profile","gi_teapot","-gi_chests"]"#),
+            "{saved}"
+        );
+        let back: SavedAppState = ron::from_str(&saved).unwrap();
+        assert!(back.sharing_off.is_off(Part::Chests));
     }
 
     #[test]

@@ -40,34 +40,38 @@ class SharingTest {
 
     @Test
     fun `the native side gets the names in the contract's order`() {
-        // With the chests shared the word for it comes last (never a gi_off name).
-        assertEquals("+gi_chests", SharePart.names(setOf(SharePart.CHESTS_ON)))
-        assertEquals("weapons,gi_teapot,+gi_chests", SharePart.names(setOf("gi_teapot", "gi_future", "weapons", SharePart.CHESTS_ON)))
-        assertEquals("weapons,gi_teapot,gi_chests", SharePart.names(setOf("gi_teapot", "weapons")))
+        // With the chests off their gi_off name comes last; the words never reach the native side.
+        assertEquals("", SharePart.names(emptySet()))
+        assertEquals("weapons,gi_teapot", SharePart.names(setOf("gi_teapot", "gi_future", "weapons")))
+        assertEquals("weapons,gi_teapot,gi_chests", SharePart.names(setOf("gi_teapot", "weapons", SharePart.CHESTS_OFF)))
     }
 
     @Test
-    fun `the chests start off and the presets leave them alone`() {
-        assertFalse(SharePart.CHESTS_DEFAULT_ON)
-        // A new install and a set saved before the chests existed: off, and the native side is told so.
-        assertTrue(SharePart.isOff(SharePart.Chests, emptySet()))
-        assertTrue(SharePart.isOff(SharePart.Chests, setOf("gi_teapot")))
-        assertEquals("gi_chests", SharePart.names(emptySet()))
-        // Switched on: the set carries the word, the native side gets it, gi_off would not name it.
-        val on = SharePart.switched(emptySet(), SharePart.Chests, true)
-        assertEquals(setOf(SharePart.CHESTS_ON), on)
-        assertEquals("+gi_chests", SharePart.names(on))
-        assertEquals(emptyList<SharePart>(), SharePart.off(on))
+    fun `the chests start on, only the user's choice is kept, and the presets leave them alone`() {
+        assertTrue(SharePart.CHESTS_DEFAULT_ON)
+        // A new install, a set saved before the chests existed, and sets this branch's earlier builds saved
+        // (a bare gi_chests for everyone who had not switched them on, and the word for on): on.
+        for (set in listOf(emptySet(), setOf("gi_teapot"), setOf("gi_chests"), setOf("gi_teapot", "gi_chests"), setOf(SharePart.CHESTS_ON))) {
+            assertFalse(set.toString(), SharePart.isOff(SharePart.Chests, set))
+        }
+        assertEquals("", SharePart.names(setOf("gi_chests")))
+        // Switched off: the set carries the word, the native side gets the gi_off name.
+        val off = SharePart.switched(emptySet(), SharePart.Chests, false)
+        assertEquals(setOf(SharePart.CHESTS_OFF), off)
+        assertEquals("gi_chests", SharePart.names(off))
+        assertEquals(listOf(SharePart.Chests), SharePart.off(off))
+        // On again: nothing saved for it.
+        assertEquals(emptySet<String>(), SharePart.switched(off, SharePart.Chests, true))
         // Another switch keeps the chests as they are.
-        assertTrue(SharePart.switched(on, SharePart.Teapot, false).let { !SharePart.isOff(SharePart.Chests, it) })
-        assertTrue(SharePart.isOff(SharePart.Chests, SharePart.switched(on, SharePart.Chests, false)))
+        assertTrue(SharePart.isOff(SharePart.Chests, SharePart.switched(off, SharePart.Teapot, false)))
+        assertFalse(SharePart.isOff(SharePart.Chests, SharePart.switched(setOf("gi_chests"), SharePart.Teapot, false)))
         // The presets read and set the rest.
         assertEquals(SharePreset.Everything, SharePart.preset(emptySet(), false))
-        assertEquals(SharePreset.Everything, SharePart.preset(on, false))
-        assertEquals(on, SharePart.keepingChests(emptySet(), on))
-        assertEquals(SharePreset.Builds, SharePart.preset(SharePart.keepingChests(SharePart.BUILDS_ONLY_OFF, on), false))
-        assertFalse(SharePart.isOff(SharePart.Chests, SharePart.keepingChests(SharePart.BUILDS_ONLY_OFF, on)))
-        assertTrue(SharePart.isOff(SharePart.Chests, SharePart.keepingChests(emptySet(), emptySet())))
+        assertEquals(SharePreset.Everything, SharePart.preset(off, false))
+        assertEquals(off, SharePart.keepingChests(emptySet(), off))
+        assertEquals(SharePreset.Builds, SharePart.preset(SharePart.keepingChests(SharePart.BUILDS_ONLY_OFF, off), false))
+        assertTrue(SharePart.isOff(SharePart.Chests, SharePart.keepingChests(SharePart.BUILDS_ONLY_OFF, off)))
+        assertFalse(SharePart.isOff(SharePart.Chests, SharePart.keepingChests(SharePart.BUILDS_ONLY_OFF, emptySet())))
     }
 
     @Test
