@@ -377,6 +377,8 @@ impl PlayerData {
         if believed && world.owner != Some(request.owner) {
             tracing::info!(?own, "the player's world changed");
             world.owner = Some(request.owner);
+            // The chests seen since the scene enter were this world's.
+            self.chests_world_changed();
         }
     }
 

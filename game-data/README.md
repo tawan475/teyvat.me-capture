@@ -29,6 +29,14 @@ python game-data/pin.py --release latest          # needs `gh`, signed in with a
 python game-data/pin.py --from <decoder output>   # or straight from the decoder's folder on that machine
 ```
 
+`GadgetExcelConfigData` (the chests' allow-list, `gi_chests`) is optional
+there: genshin-game-data's client data releases do not carry it yet, so its
+file was pinned by hand from a decoded client. When the data set lacks it,
+or its rows have no usable names, `pin.py` warns and keeps the pinned file.
+The manifest's `id` names the data set and does not cover that hand-pinned
+file (its SHA-256 is listed like the others) until the table is added to
+genshin-game-data's client data release; then a pin takes it from there.
+
 Then build, check the new characters and items show up, and commit
 `game-data/` to `develop`; the next release carries it. Same input, same
 bytes: rerunning on the same data set changes nothing.

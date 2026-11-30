@@ -982,6 +982,11 @@ impl PlayerData {
     /// Which parts tracker uploads leave out ([`Self::live_export`]). A
     /// setting, not captured data: clearing the data keeps it.
     pub fn set_sharing(&mut self, sharing: crate::sharing::Sharing) {
+        // The chests are recorded only while shared: switched off, what was
+        // held goes (switched on again, recording starts from then).
+        if sharing.off.is_off(crate::sharing::Part::Chests) {
+            self.chests.forget_chests();
+        }
         self.sharing = sharing;
     }
 
@@ -8080,7 +8085,8 @@ mod tests {
     }
 
     /// Game data knowing three chests (tiers 1, 2 and 4) and the scenes the
-    /// scene requests are checked against. Made-up ids throughout.
+    /// scene requests are checked against, with the chests switch on.
+    /// Made-up ids throughout.
     fn chest_data() -> PlayerData {
         let mut data = PlayerData::new(
             TestGameData {
@@ -8097,7 +8103,20 @@ mod tests {
         item.mut_material().count = 1;
         data.process_items(&[item]);
         data.set_clock(1_796_000_000);
+        share_chests(&mut data, true);
         data
+    }
+
+    fn share_chests(data: &mut PlayerData, on: bool) {
+        use crate::sharing::{CHESTS_ON, PartsOff, Sharing};
+        data.set_sharing(Sharing {
+            off: if on {
+                PartsOff::from_names([CHESTS_ON])
+            } else {
+                PartsOff::from_names(["gi_chests"])
+            },
+            routes_by_uid: true,
+        });
     }
 
     fn sighting(
@@ -8120,10 +8139,16 @@ mod tests {
         serde_json::to_value(&good).unwrap()["gi_chests"].clone()
     }
 
+    /// An opening notify as 7.2 sends it: the config at field 7, the scene
+    /// at field 14 (the matcher puts the smaller value first).
     fn opening(group: u32, config: u32, scene: u32) -> teyvatme_protocol::ChestOpening {
-        let mut others = [config, scene];
-        others.sort_unstable();
-        teyvatme_protocol::ChestOpening { group, others }
+        let mut others = [(7, config), (14, scene)];
+        others.sort_unstable_by_key(|(_, value)| *value);
+        teyvatme_protocol::ChestOpening {
+            group,
+            others,
+            sent_ms: None,
+        }
     }
 
     fn ask_world(data: &mut PlayerData, owner: u32) {
@@ -8171,12 +8196,22 @@ mod tests {
             chests_of(&data)["seen"][1],
             serde_json::json!([3, 133_001_005, 5002, 2, 1.0, 0.0, 3.46, 0])
         );
-        // A chest in the opened state is never listed as seen.
+        // A chest in the opened state is never listed as seen; a seen one
+        // that appears opened is no longer closed: it leaves `seen` (and is
+        // not counted as opened).
         assert_eq!(
             data.note_gadgets(&[sighting(70_290_100, 133_001_006, 6001, 102)]),
             0
         );
         assert_eq!(chests_of(&data)["seen"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            data.note_gadgets(&[sighting(70_211_012, 133_001_005, 5002, 102)]),
+            1
+        );
+        assert_eq!(
+            chests_of(&data),
+            serde_json::json!({ "seen": [[3, 133_001_005, 5001, 1, 2310.12, 250.5, -760.34, 0]] })
+        );
         // Tracker uploads only: a Genshin Optimizer export has none.
         let (file, _) = data.export_at(&ExportSettings::default(), NOW_SECS * 1000);
         assert!(file.gi_chests.is_none());
@@ -8187,23 +8222,30 @@ mod tests {
     }
 
     #[test]
-    fn an_opening_is_believed_only_for_a_chest_seen_this_login() {
+    fn an_opening_is_believed_only_for_a_chest_seen_this_login_in_the_current_scene() {
         let mut data = chest_data();
         data.note_gadgets(&[
             sighting(70_211_001, 133_001_005, 5001, 0),
             sighting(70_211_012, 133_001_005, 5002, 101),
             sighting(70_290_100, 133_001_009, 2, 0),
         ]);
-        // No scene entered yet: scene 0.
+        // No scene entered yet: scene 0, and no opening is believed (its
+        // scene could not be told from the config).
         assert_eq!(chests_of(&data)["seen"][0][0], 0);
+        assert!(!data.note_chest_opening(opening(133_001_005, 5001, 3)));
+        data.note_scene_entered(3);
         // Not seen (a search point, a crude chest): ignored.
         assert!(!data.note_chest_opening(opening(133_001_005, 5009, 3)));
         assert!(!data.note_chest_opening(opening(133_001_007, 5001, 3)));
+        // Another scene than the one the player is in: ignored.
+        assert!(!data.note_chest_opening(opening(133_001_005, 5001, 5)));
         data.set_clock(1_796_000_360);
         assert!(data.note_chest_opening(opening(133_001_005, 5001, 3)));
         // Opened once is not opened again.
         assert!(!data.note_chest_opening(opening(133_001_005, 5001, 3)));
-        // A config below the scene number reads the other way round.
+        // A config below the scene number: the learned field tells them
+        // apart.
+        data.note_scene_entered(11);
         data.set_clock(1_796_000_720);
         assert!(data.note_chest_opening(opening(133_001_009, 2, 11)));
         let chests = chests_of(&data);
@@ -8272,10 +8314,59 @@ mod tests {
         assert!(chests_of(&data).get("opened").is_none());
     }
 
+    /// A search point's opening (config 7004 in scene 3) in a group whose
+    /// real chest has config 3: read the other way round it would name that
+    /// chest in scene 7004. It is never believed, before or after the scene
+    /// field is learned.
+    #[test]
+    fn a_search_points_opening_never_opens_a_chest_of_its_group() {
+        let mut data = chest_data();
+        data.note_scene_entered(3);
+        data.note_gadgets(&[sighting(70_211_001, 133_001_005, 3, 0)]);
+        assert!(!data.note_chest_opening(opening(133_001_005, 7004, 3)));
+        assert_eq!(chests_of(&data)["seen"].as_array().unwrap().len(), 1);
+        assert!(chests_of(&data).get("opened").is_none());
+        // Learned from a real chest's opening, then again.
+        data.note_gadgets(&[sighting(70_211_001, 133_001_006, 6001, 0)]);
+        assert!(data.note_chest_opening(opening(133_001_006, 6001, 3)));
+        assert!(!data.note_chest_opening(opening(133_001_005, 7004, 3)));
+        assert_eq!(chests_of(&data)["seen"][0][2], 3);
+    }
+
+    #[test]
+    fn the_scene_field_is_learned_once_from_the_data() {
+        let mut data = chest_data();
+        data.note_scene_entered(3);
+        data.note_gadgets(&[
+            sighting(70_211_001, 133_001_005, 3, 0),
+            sighting(70_211_001, 133_001_005, 5001, 0),
+            sighting(70_211_001, 133_001_005, 5002, 0),
+        ]);
+        // Config and scene the same number: believed, nothing learned.
+        assert!(data.note_chest_opening(opening(133_001_005, 3, 3)));
+        // The fields swapped (the scene at 7, the config at 14): believed
+        // the first time, and the scene field (7) is learned from it.
+        let swapped = |config: u32| teyvatme_protocol::ChestOpening {
+            group: 133_001_005,
+            others: [(7, 3), (14, config)],
+            sent_ms: None,
+        };
+        assert!(data.note_chest_opening(swapped(5001)));
+        // From then on field 14 is never read as the scene.
+        assert!(!data.note_chest_opening(opening(133_001_005, 5002, 3)));
+        assert!(data.note_chest_opening(swapped(5002)));
+        // A new login learns it again.
+        data.reset();
+        data.note_scene_entered(3);
+        data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5002, 0)]);
+        assert!(data.note_chest_opening(opening(133_001_005, 5002, 3)));
+    }
+
     #[test]
     fn chests_are_recorded_in_the_players_own_world_only() {
         let mut data = chest_data();
         // A fresh login: the player's own world, recorded at once.
+        data.note_scene_entered(3);
         assert_eq!(
             data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]),
             1
@@ -8286,6 +8377,7 @@ mod tests {
             1
         );
         // Co-op in another player's world: the same ids are the host's.
+        data.note_scene_entered(3);
         ask_world(&mut data, 811_111_111);
         assert_eq!(
             data.note_gadgets(&[sighting(70_211_001, 133_001_006, 6001, 0)]),
@@ -8295,9 +8387,57 @@ mod tests {
         assert_eq!(chests_of(&data)["seen"].as_array().unwrap().len(), 2);
         assert!(chests_of(&data).get("opened").is_none());
         // Home again.
+        data.note_scene_entered(3);
         ask_world(&mut data, 812_345_678);
         assert!(data.note_chest_opening(opening(133_001_005, 5001, 3)));
         assert_eq!(chests_of(&data)["opened"].as_array().unwrap().len(), 1);
+    }
+
+    /// Joining a host: the host's scene is entered and its entity-appears
+    /// come before the scene requests that name the host. Everything they
+    /// changed is undone exactly when the requests do.
+    #[test]
+    fn a_hosts_world_seen_before_the_requests_is_undone() {
+        let mut data = chest_data();
+        ask_world(&mut data, 812_345_678);
+        data.note_scene_entered(3);
+        data.note_gadgets(&[
+            sighting(70_211_001, 133_001_005, 5001, 0),
+            sighting(70_211_012, 133_001_005, 5002, 101),
+            sighting(70_211_001, 133_001_007, 7001, 0),
+        ]);
+        assert!(data.note_chest_opening(opening(133_001_005, 5001, 3)));
+        let before = chests_of(&data);
+        // The host's world: the chest opened here is closed there, another
+        // appears, one moves, one is opened by the host.
+        data.note_scene_entered(3);
+        let mut moved = sighting(70_211_012, 133_001_005, 5002, 0);
+        moved.position = [1.0, 2.0, 3.0];
+        assert_eq!(
+            data.note_gadgets(&[
+                sighting(70_211_001, 133_001_005, 5001, 0),
+                sighting(70_211_001, 133_001_006, 6001, 0),
+                moved,
+            ]),
+            3
+        );
+        assert!(data.note_chest_opening(opening(133_001_007, 7001, 3)));
+        assert_ne!(chests_of(&data), before);
+        ask_world(&mut data, 811_111_111);
+        assert_eq!(chests_of(&data), before);
+        // Nothing is recorded while there.
+        assert_eq!(
+            data.note_gadgets(&[sighting(70_211_001, 133_001_008, 8001, 0)]),
+            0
+        );
+        // Home: recorded again, and an earlier scene's changes are not
+        // undone by a later world change.
+        data.note_scene_entered(3);
+        ask_world(&mut data, 812_345_678);
+        data.note_gadgets(&[sighting(70_211_001, 133_001_008, 8001, 0)]);
+        data.note_scene_entered(5);
+        ask_world(&mut data, 811_111_111);
+        assert_eq!(chests_of(&data)["seen"].as_array().unwrap().len(), 3);
     }
 
     #[test]
@@ -8347,6 +8487,7 @@ mod tests {
     #[test]
     fn the_lists_keep_their_newest_entries_up_to_the_limits() {
         let mut data = chest_data();
+        data.note_scene_entered(3);
         let seen: Vec<_> = (0..chests::MAX_SEEN as u32 + 3)
             .map(|config| sighting(70_211_001, 133_001_005, config + 1, 0))
             .collect();
@@ -8368,7 +8509,9 @@ mod tests {
     #[test]
     fn without_a_chest_table_there_is_no_gi_chests() {
         let mut data = PlayerData::new(TestGameData::default().build());
+        share_chests(&mut data, true);
         data.set_clock(1_796_000_000);
+        data.note_scene_entered(3);
         assert_eq!(
             data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]),
             0
@@ -8382,8 +8525,10 @@ mod tests {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../tests/fixtures/gi-chests-fixture.json")).unwrap();
         // Capture's own reader (the upload button's export is parsed back)
-        // takes every case, a 9-number tuple included.
-        for case in ["full", "openedOnly", "switchedOff"] {
+        // takes every case, tuples longer than 8 included.
+        let cases: Vec<&String> = fixture.as_object().unwrap().keys().collect();
+        assert_eq!(cases, ["full", "openedOnly", "switchedOff", "withDrops"]);
+        for case in cases {
             let good: good::Good = serde_json::from_value(fixture[case].clone()).unwrap();
             let written = serde_json::to_value(&good).unwrap();
             let (written, expected) = (&written["gi_chests"], &fixture[case]["gi_chests"]);
@@ -8427,6 +8572,7 @@ mod tests {
             sighting(70_211_012, 133_002_011, 11_003, 101),
             sighting(70_211_001, 133_001_007, 7004, 0),
         ]);
+        data.note_scene_entered(3);
         data.note_chest_opening(opening(133_001_007, 7004, 3));
         let chests = chests_of(&data);
         assert_eq!(chests["seen"][0][0], 0);
@@ -8437,22 +8583,9 @@ mod tests {
 
     #[test]
     fn chests_reach_the_upload_only_while_shared() {
-        use crate::sharing::{CHESTS_ON, Part, PartsOff, Sharing};
+        use crate::sharing::Part;
         let mut data = chest_data();
         data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]);
-        // The default: off. The key is left out and gi_off names it.
-        let (good, _, _) = data.live_export(NOW_SECS * 1000);
-        assert!(good.gi_chests.is_none());
-        assert!(
-            good.gi_off
-                .as_ref()
-                .unwrap()
-                .contains(&Part::Chests.name().to_string())
-        );
-        data.set_sharing(Sharing {
-            off: PartsOff::from_names([CHESTS_ON]),
-            routes_by_uid: true,
-        });
         let (good, _, keyed) = data.live_export(NOW_SECS * 1000);
         assert!(good.gi_chests.is_some());
         assert_eq!(good.gi_off, Some(Vec::new()));
@@ -8464,10 +8597,65 @@ mod tests {
                 .all(|path| path.first().is_none_or(|root| root != "gi_chests"))
         );
         assert!(!keyed.unbatched.0.contains_key("gi_chests"));
+        // Switched off: the key is left out, gi_off names it, and what was
+        // held is forgotten.
+        share_chests(&mut data, false);
+        let (good, _, _) = data.live_export(NOW_SECS * 1000);
+        assert!(good.gi_chests.is_none());
+        assert!(
+            good.gi_off
+                .as_ref()
+                .unwrap()
+                .contains(&Part::Chests.name().to_string())
+        );
+        share_chests(&mut data, true);
+        assert_eq!(chests_of(&data), serde_json::Value::Null);
     }
 
+    /// With the switch off nothing happens at all: nothing recorded, no
+    /// change for live sync, so a login with nothing else open sends nothing
+    /// at its end. Switched on mid-session, recording starts from then.
     #[test]
-    fn chest_messages_are_read_beside_the_rest_and_start_nothing() {
+    fn nothing_happens_while_the_chests_switch_is_off() {
+        use crate::live::{Action, ImportAnswer, LiveSync, Reason};
+        let mut data = chest_data();
+        share_chests(&mut data, false);
+        let mut live = LiveSync::new();
+        live.note_full_send();
+        let (_, _, keyed) = data.live_export(NOW_SECS * 1000);
+        let ticket = live.snapshot_started(Reason::Login, keyed);
+        live.snapshot_answered(
+            ticket,
+            Some(ImportAnswer {
+                base: Some("k1".into()),
+                watching: false,
+            }),
+            0,
+        );
+        let classified = crate::decode::classify_commands(&chest_commands());
+        let applied = crate::decode::apply_commands(&mut data, classified);
+        assert!(!applied.chests && !applied.any());
+        if applied.chests {
+            live.note_chests_change();
+        }
+        assert_eq!(chests_of(&data), serde_json::Value::Null);
+        live.note_connection_ended();
+        assert_eq!(live.next_tick_ms(true, 1), None);
+        assert_eq!(live.tick(true, true, 1, || None), Action::Nothing);
+        // Switched on: nothing was held; the same messages are recorded
+        // from then.
+        share_chests(&mut data, true);
+        assert_eq!(chests_of(&data), serde_json::Value::Null);
+        let classified = crate::decode::classify_commands(&chest_commands());
+        let applied = crate::decode::apply_commands(&mut data, classified);
+        assert!(applied.chests);
+        assert_eq!(chests_of(&data)["opened"].as_array().unwrap().len(), 1);
+    }
+
+    /// A scene enter (scene 3), an entity-appear with one chest and its
+    /// opening (header `sent_ms` 1,796,000,099,999 when `sent` is set), as
+    /// the game sends them; made-up values.
+    fn chest_commands_at(sent_ms: Option<u64>) -> Vec<teyvatme_protocol::GameCommand> {
         use teyvatme_protocol::GameCommand;
         fn varint(out: &mut Vec<u8>, mut value: u64) {
             loop {
@@ -8489,15 +8677,19 @@ mod tests {
             varint(out, body.len() as u64);
             out.extend_from_slice(body);
         }
+        let mut header = Vec::new();
+        number(&mut header, 1, 7);
+        if let Some(ms) = sent_ms {
+            number(&mut header, 6, ms);
+        }
         let command = |id: u16, data: Vec<u8>| GameCommand {
             command_id: id,
-            header_len: 0,
+            header_len: header.len() as u16,
             data_len: data.len() as u32,
-            proto_header: Vec::new(),
+            proto_header: header.clone(),
             proto_data: data,
             sent: false,
         };
-        // A scene enter, an entity-appear with one chest, its opening.
         let mut enter = Vec::new();
         number(&mut enter, 1, 9715);
         bytes(&mut enter, 293, b"3-812345678-1796000000-41");
@@ -8524,8 +8716,21 @@ mod tests {
         number(&mut open, 1, 133_001_005);
         number(&mut open, 7, 5001);
         number(&mut open, 14, 3);
-        let classified =
-            crate::decode::classify_commands(&[command(27_748, enter), command(4469, appear)]);
+        vec![
+            command(27_748, enter),
+            command(4469, appear),
+            command(22_094, open),
+        ]
+    }
+
+    fn chest_commands() -> Vec<teyvatme_protocol::GameCommand> {
+        chest_commands_at(None)
+    }
+
+    #[test]
+    fn chest_messages_are_read_beside_the_rest_and_start_nothing() {
+        let commands = chest_commands_at(Some(1_796_000_099_999));
+        let classified = crate::decode::classify_commands(&commands[..2]);
         assert!(
             classified.iter().any(|(_, found)| matches!(
                 found,
@@ -8541,12 +8746,21 @@ mod tests {
             chests_of(&data)["seen"],
             serde_json::json!([[3, 133_001_005, 5001, 1, 10.5, 20.0, -30.25, 0]])
         );
-        data.set_clock(1_796_000_099);
+        // The opening's time is its header's send time, not the clock.
+        data.set_clock(1_796_000_500);
         let applied = crate::decode::apply_commands(
             &mut data,
-            crate::decode::classify_commands(&[command(22_094, open)]),
+            crate::decode::classify_commands(&commands[2..]),
         );
         assert!(applied.chests && !applied.any());
         assert_eq!(chests_of(&data)["opened"][0][7], 1_796_000_099u64);
+        // Without one: the packet's capture time (the clock the caller set
+        // from it).
+        let commands = chest_commands_at(None);
+        let mut data = chest_data();
+        crate::decode::apply_commands(&mut data, crate::decode::classify_commands(&commands[..2]));
+        data.set_clock(1_796_000_123);
+        crate::decode::apply_commands(&mut data, crate::decode::classify_commands(&commands[2..]));
+        assert_eq!(chests_of(&data)["opened"][0][7], 1_796_000_123u64);
     }
 }

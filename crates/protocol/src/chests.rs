@@ -66,13 +66,35 @@ pub struct GadgetSighting {
 }
 
 /// An opening notify's three numbers: the group id (the one in
-/// [`GROUP_IDS`]) and the other two, smaller first. Which of those is the
-/// config and which the scene the caller tells by the chests it saw: see
-/// [`matches_chest_opening`].
+/// [`GROUP_IDS`]) and the other two with their field numbers, smaller value
+/// first. Which of those is the config and which the scene the caller
+/// learns from the data (the scene field holds the scene the player last
+/// entered): see [`matches_chest_opening`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChestOpening {
     pub group: u32,
-    pub others: [u32; 2],
+    /// `(field number, value)` of the other two fields, smaller value first.
+    pub others: [(u32, u32); 2],
+    /// The packet header's `sent_ms` (the server's clock) when the caller
+    /// read it ([`header_sent_ms`]); the matcher leaves it `None`.
+    #[serde(default)]
+    pub sent_ms: Option<u64>,
+}
+
+/// `PacketHead.sent_ms`, the server's send time in unix milliseconds.
+const HEAD_SENT_MS_FIELD: u32 = 6;
+
+/// The `sent_ms` of a command's packet header (`GameCommand::proto_header`,
+/// a `PacketHead`), or `None` when it has none (or is malformed). Read only
+/// for a message a chest matcher claimed, so it costs nothing elsewhere.
+pub fn header_sent_ms(header: &[u8]) -> Option<u64> {
+    let mut found = None;
+    for field in Fields::of(header) {
+        if let (HEAD_SENT_MS_FIELD, Field::Varint(value)) = field.ok()? {
+            found = Some(value);
+        }
+    }
+    found.filter(|ms| *ms > 0)
 }
 
 const WIRE_VARINT: u32 = 0;
@@ -295,8 +317,8 @@ pub fn matches_entity_appear(bytes: &[u8]) -> Option<Vec<GadgetSighting>> {
 /// one of them a group id ([`GROUP_IDS`]), the other two below it and the
 /// smaller one a plausible scene id ([`SCENE_IDS`]). A dozen messages share
 /// a shape like it (an entity id and two small numbers): the caller
-/// believes one only when the group and one of the other two name a chest
-/// it saw this login, and the remaining one is the scene.
+/// believes one only when one field holds the scene the player is in and
+/// the group with the other field names a chest it saw this login.
 pub fn matches_chest_opening(bytes: &[u8]) -> Option<ChestOpening> {
     let mut values = [(0u32, 0u64); 3];
     let mut count = 0;
@@ -313,15 +335,18 @@ pub fn matches_chest_opening(bytes: &[u8]) -> Option<ChestOpening> {
     if count != 3 {
         return None;
     }
-    let mut numbers = [values[0].1, values[1].1, values[2].1];
-    numbers.sort_unstable();
-    let [low, mid, group] = numbers;
+    values.sort_unstable_by_key(|(_, value)| *value);
+    let [(low_field, low), (mid_field, mid), (_, group)] = values;
     if !GROUP_IDS.contains(&group) || GROUP_IDS.contains(&mid) || !SCENE_IDS.contains(&low) {
         return None;
     }
     Some(ChestOpening {
         group: group as u32,
-        others: [low as u32, u32::try_from(mid).ok()?],
+        others: [
+            (low_field, low as u32),
+            (mid_field, u32::try_from(mid).ok()?),
+        ],
+        sent_ms: None,
     })
 }
 
@@ -595,12 +620,13 @@ pub(crate) mod tests {
             found,
             ChestOpening {
                 group: 133_001_007,
-                others: [3, 7004],
+                others: [(14, 3), (7, 7004)],
+                sent_ms: None,
             }
         );
         // Any field numbers, any order; a config below the scene too.
         let found = matches_chest_opening(&opening([(14, 11), (3, 511_002_004), (9, 2)])).unwrap();
-        assert_eq!(found.others, [2, 11]);
+        assert_eq!(found.others, [(9, 2), (14, 11)]);
         // Not it: two values in the group block, no group, a zero, a fourth
         // field, a repeated field number, a non-varint field.
         assert_eq!(
@@ -657,6 +683,25 @@ pub(crate) mod tests {
         let whole = enter_scene(3);
         assert_eq!(matches_enter_scene(&whole[..whole.len() - 1]), None);
         assert_eq!(matches_enter_scene(&[]), None);
+    }
+
+    #[test]
+    fn a_header_names_its_send_time() {
+        let mut head = Vec::new();
+        field_varint(&mut head, 1, 9);
+        field_varint(&mut head, 2, 41);
+        field_varint(&mut head, 6, 1_796_000_000_123);
+        field_bytes(&mut head, 11, &[8, 1]);
+        assert_eq!(header_sent_ms(&head), Some(1_796_000_000_123));
+        // None without it, at 0, or cut short.
+        let mut bare = Vec::new();
+        field_varint(&mut bare, 1, 9);
+        assert_eq!(header_sent_ms(&bare), None);
+        let mut zero = Vec::new();
+        field_varint(&mut zero, 6, 0);
+        assert_eq!(header_sent_ms(&zero), None);
+        assert_eq!(header_sent_ms(&head[..head.len() - 1]), None);
+        assert_eq!(header_sent_ms(&[]), None);
     }
 
     #[test]

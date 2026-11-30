@@ -78,8 +78,8 @@ pub use crate::anecdotes::{
     matches_anecdote_get_data_rsp,
 };
 pub use crate::chests::{
-    ChestOpening, GROUP_IDS, GadgetSighting, SCENE_IDS, matches_chest_opening, matches_enter_scene,
-    matches_entity_appear,
+    ChestOpening, GROUP_IDS, GadgetSighting, SCENE_IDS, header_sent_ms, matches_chest_opening,
+    matches_enter_scene, matches_entity_appear,
 };
 pub use crate::collections::{
     AranaraState, ArchiveTab, AvatarWardrobe, BossList, DefeatCount, EndingState, EventInfo,

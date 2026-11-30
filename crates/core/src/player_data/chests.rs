@@ -9,7 +9,8 @@
 //! entity-appear names, opening notify candidates, the scene entered); this
 //! keeps the gadgets on the game data's allow-list of real chests
 //! ([`teyvatme_game_data::chest_tier`]) and believes an opening only for a
-//! chest seen this login. Nothing is recorded in another player's world.
+//! chest seen this login, in the scene the player is in. Nothing is
+//! recorded in another player's world, nor while the chests switch is off.
 //! Per login: [`PlayerData::reset`] forgets it, the session hand-over
 //! carries it. It stamps no data class and never starts an upload: it rides
 //! on the snapshots that happen anyway.
@@ -21,6 +22,7 @@ use teyvatme_protocol::{ChestOpening, GadgetSighting};
 
 use super::PlayerData;
 use crate::good;
+use crate::sharing::Part;
 
 /// The most `seen` entries kept; past it the least recently seen go.
 pub const MAX_SEEN: usize = 5_000;
@@ -29,7 +31,7 @@ pub const MAX_SEEN: usize = 5_000;
 pub const MAX_OPENED: usize = 2_000;
 
 /// A gadget's state once it is opened: a chest that appears in it is not
-/// listed as seen (none ever did in the 7.2 logs).
+/// closed, so it leaves `seen` (none ever appeared in it in the 7.2 logs).
 const OPENED_STATE: u32 = 102;
 
 /// The chests held for `gi_chests`.
@@ -52,6 +54,16 @@ pub(super) struct ChestState {
     /// Sightings so far: which seen entry is the least recently seen.
     #[serde(default)]
     sightings: u64,
+    /// The opening notify's field that holds the scene, learned this
+    /// connection from the first believed opening whose readings only one
+    /// way round name the scene the player is in.
+    #[serde(default)]
+    scene_field: Option<u32>,
+    /// What changed since the last scene enter, to undo if that scene turns
+    /// out to be another player's world (the scene requests that say so come
+    /// after its entity-appears). Not handed over.
+    #[serde(skip)]
+    since_enter: Journal,
     /// Set when a hand-over did not know whose world the player is in:
     /// nothing is recorded until the scene requests say.
     #[serde(skip)]
@@ -59,6 +71,13 @@ pub(super) struct ChestState {
     /// The game data names no chest, and that was said.
     #[serde(skip)]
     warned_no_table: bool,
+}
+
+/// The entries as they were before the first change since a scene enter.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Journal {
+    chests: BTreeMap<(u32, u32), (Option<Seen>, Option<Opened>)>,
+    groups: BTreeMap<u32, Option<u32>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -76,7 +95,8 @@ struct Opened {
     scene: u32,
     tier: u8,
     position: [f32; 3],
-    /// Unix seconds of the packet that carried the opening.
+    /// Unix seconds of the opening: its packet header's send time, else the
+    /// packet's capture time.
     time: u64,
 }
 
@@ -94,14 +114,67 @@ impl ChestState {
         self.wait_for_world = !world_known;
         self
     }
+
+    /// Forget the chests held (the switch was turned off): turning it on
+    /// again starts from then. The scene and what was learned stay.
+    pub(super) fn forget_chests(&mut self) {
+        self.seen.clear();
+        self.opened.clear();
+        self.group_scenes.clear();
+        self.since_enter = Journal::default();
+    }
+
+    /// Note how `key` was before its first change since the scene enter.
+    fn touch(&mut self, key: (u32, u32)) {
+        if !self.since_enter.chests.contains_key(&key) {
+            let before = (self.seen.get(&key).copied(), self.opened.get(&key).copied());
+            self.since_enter.chests.insert(key, before);
+        }
+    }
+
+    fn touch_group(&mut self, group: u32) {
+        if !self.since_enter.groups.contains_key(&group) {
+            let before = self.group_scenes.get(&group).copied();
+            self.since_enter.groups.insert(group, before);
+        }
+    }
+
+    /// Put back every entry the journal names as it was at the scene enter.
+    fn roll_back(&mut self) {
+        let journal = std::mem::take(&mut self.since_enter);
+        for (key, (seen, opened)) in journal.chests {
+            match seen {
+                Some(seen) => self.seen.insert(key, seen),
+                None => self.seen.remove(&key),
+            };
+            match opened {
+                Some(opened) => self.opened.insert(key, opened),
+                None => self.opened.remove(&key),
+            };
+        }
+        for (group, scene) in journal.groups {
+            match scene {
+                Some(scene) => self.group_scenes.insert(group, scene),
+                None => self.group_scenes.remove(&group),
+            };
+        }
+    }
+
+    /// The chest a reading names, believed: seen this login and closed.
+    fn sees(&self, group: u32, config: u32) -> bool {
+        self.seen.contains_key(&(group, config))
+    }
 }
 
 impl PlayerData {
-    /// Whether chests are recorded now: never in another player's world,
-    /// nor after a hand-over that did not know whose world, until it is
-    /// known. A fresh login is the player's own world.
+    /// Whether chests are recorded now: only with the chests switch on,
+    /// never in another player's world, nor after a hand-over that did not
+    /// know whose world, until it is known. A fresh login is the player's
+    /// own world.
     fn records_chests(&self) -> bool {
-        !self.in_another_world() && !(self.chests.wait_for_world && !self.world_known())
+        self.sharing.off.is_shared(Part::Chests)
+            && !self.in_another_world()
+            && !(self.chests.wait_for_world && !self.world_known())
     }
 
     /// The game data's real chests, or `None` (said once) when it names
@@ -123,8 +196,12 @@ impl PlayerData {
 
     /// Keep the real chests an entity-appear named. The newest appearance
     /// wins; a chest opened earlier that appears again is closed again (it
-    /// leaves `opened`). How many entries changed.
+    /// leaves `opened`), and a seen chest that appears opened leaves
+    /// `seen`. How many entries changed.
     pub fn note_gadgets(&mut self, gadgets: &[GadgetSighting]) -> usize {
+        if !self.records_chests() {
+            return 0;
+        }
         let Some(table) = self.chest_table() else {
             return 0;
         };
@@ -132,16 +209,18 @@ impl PlayerData {
             .iter()
             .filter_map(|gadget| Some((*gadget, *table.get(&gadget.gadget)?)))
             .collect();
-        if found.is_empty() || !self.records_chests() {
-            return 0;
-        }
         let state = &mut self.chests;
         let mut changed = 0;
         for (gadget, tier) in found {
+            let key = (gadget.group, gadget.config);
             if gadget.state == OPENED_STATE {
+                if state.seen.contains_key(&key) {
+                    state.touch(key);
+                    state.seen.remove(&key);
+                    changed += 1;
+                }
                 continue;
             }
-            let key = (gadget.group, gadget.config);
             let scene = state
                 .group_scenes
                 .get(&gadget.group)
@@ -156,6 +235,7 @@ impl PlayerData {
                 state: gadget.state,
                 order: state.sightings,
             };
+            state.touch(key);
             let reopened = state.opened.remove(&key).is_some();
             let before = state.seen.insert(key, entry);
             if reopened
@@ -172,43 +252,65 @@ impl PlayerData {
                 .min_by_key(|(_, seen)| seen.order)
                 .map(|(key, _)| *key);
             if let Some(key) = oldest {
+                state.touch(key);
                 state.seen.remove(&key);
             }
         }
         changed
     }
 
-    /// An opening notify candidate: believed when it names a chest seen
-    /// this login, in the player's own world. The chest moves from `seen`
-    /// to `opened`, stamped with the packet's time; every seen chest of its
-    /// group takes the scene it names. Whether it was believed.
+    /// An opening notify candidate: believed when one of its fields holds
+    /// the scene the player is in and the group with the other field names
+    /// a chest seen this login, in the player's own world. Which field is
+    /// the scene is learned once per connection from the first believed
+    /// opening that names the current scene only one way round; until then
+    /// either way round is tried against the current scene. The chest moves
+    /// from `seen` to `opened`, stamped with the opening's send time (whole
+    /// seconds; the packet's capture time without one); every seen chest of
+    /// its group takes the scene. Whether it was believed.
     pub fn note_chest_opening(&mut self, opening: ChestOpening) -> bool {
         if !self.records_chests() {
             return false;
         }
-        let Some(time) = self.clock_secs else {
+        let Some(time) = opening.sent_ms.map(|ms| ms / 1000).or(self.clock_secs) else {
+            return false;
+        };
+        let state = &mut self.chests;
+        let Some(current) = state.scene else {
             return false;
         };
         let group = opening.group;
-        let [low, high] = opening.others;
-        // Config and scene, either way round: the seen chests decide.
-        let readings: Vec<(u32, u32)> = [(high, low), (low, high)]
+        let [first, second] = opening.others;
+        // (scene field, config) for each way round that names the current
+        // scene.
+        let readings: Vec<(u32, u32)> = [(first, second), (second, first)]
             .into_iter()
-            .filter(|(config, scene)| {
-                teyvatme_protocol::SCENE_IDS.contains(&u64::from(*scene))
-                    && self.chests.seen.contains_key(&(group, *config))
+            .filter(|((field, scene), _)| {
+                *scene == current && state.scene_field.is_none_or(|known| known == *field)
             })
+            .map(|((field, _), (_, config))| (field, config))
             .collect();
-        let [(config, scene)] = readings.as_slice() else {
-            return false;
+        let config = match readings.as_slice() {
+            [(field, config)] if state.sees(group, *config) => {
+                if state.scene_field.is_none() {
+                    tracing::debug!(field, "learned the chest opening's scene field");
+                    state.scene_field = Some(*field);
+                }
+                *config
+            }
+            // Both ways round name the current scene: config and scene are
+            // the same number, so either reading names the same chest.
+            [(_, config), _] if state.sees(group, *config) => *config,
+            _ => return false,
         };
-        let (config, scene) = (*config, *scene);
-        let state = &mut self.chests;
-        let Some(seen) = state.seen.remove(&(group, config)) else {
+        let scene = current;
+        let key = (group, config);
+        state.touch(key);
+        let Some(seen) = state.seen.remove(&key) else {
             return false;
         };
         state.opened.insert(
-            (group, config),
+            key,
             Opened {
                 scene,
                 tier: seen.tier,
@@ -216,9 +318,17 @@ impl PlayerData {
                 time,
             },
         );
+        state.touch_group(group);
         state.group_scenes.insert(group, scene);
-        for ((seen_group, _), entry) in state.seen.iter_mut() {
-            if *seen_group == group {
+        let same_group: Vec<(u32, u32)> = state
+            .seen
+            .keys()
+            .filter(|(seen_group, _)| *seen_group == group)
+            .copied()
+            .collect();
+        for key in same_group {
+            state.touch(key);
+            if let Some(entry) = state.seen.get_mut(&key) {
                 entry.scene = scene;
             }
         }
@@ -229,15 +339,29 @@ impl PlayerData {
                 .min_by_key(|((group, config), opened)| (opened.time, *group, *config))
                 .map(|(key, _)| *key);
             if let Some(key) = oldest {
+                state.touch(key);
                 state.opened.remove(&key);
             }
         }
         true
     }
 
-    /// The player entered `scene`: chests that appear from now on are in it.
+    /// The player entered `scene`: chests that appear from now on are in it,
+    /// and what changes from now on is undone if it turns out to be another
+    /// player's world ([`Self::chests_world_changed`]).
     pub fn note_scene_entered(&mut self, scene: u32) {
         self.chests.scene = Some(scene);
+        self.chests.since_enter = Journal::default();
+    }
+
+    /// The scene requests named a new world owner. When the player is now
+    /// in another player's world, the chest changes made since the scene
+    /// enter (entity-appears and openings that came before the requests)
+    /// were that world's: they are undone exactly.
+    pub(super) fn chests_world_changed(&mut self) {
+        if self.in_another_world() {
+            self.chests.roll_back();
+        }
     }
 
     /// `gi_chests` as the contract writes it, or `None` when nothing was

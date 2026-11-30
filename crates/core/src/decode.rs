@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use teyvatme_protocol::{
     CommandMatch, GameCommand, GamePacket, GameSniffer, KeyState, PacketDirection, avatar_wardrobe,
-    classify_command, classify_union, flat_message, matches_avatar_team_update,
+    classify_command, classify_union, flat_message, header_sent_ms, matches_avatar_team_update,
     matches_chest_opening, matches_enter_scene, matches_entity_appear, matches_records_message,
     matches_scene_request, matches_scene_team_update, matches_shop_purchase, player_nickname,
     union_commands,
@@ -358,24 +358,24 @@ pub fn classify_commands(commands: &[GameCommand]) -> Vec<(u16, CommandMatch)> {
             // Read beside whatever else the message is: the chests' three
             // messages ([`chest_readings`]).
             let mut found = found;
-            found.extend(
-                chest_readings(&command.proto_data).map(|reading| (command.command_id, reading)),
-            );
+            found.extend(chest_readings(command).map(|reading| (command.command_id, reading)));
             found
         })
         .collect()
 }
 
 /// The chest state's readings of one server message (`gi_chests`): the
-/// gadgets an entity-appear names, a chest opening candidate, the scene
-/// entered. Each matcher refuses without allocating, so every message is
-/// asked; what they find is settled against the held chests in
-/// [`apply_commands`].
-fn chest_readings(bytes: &[u8]) -> Option<CommandMatch> {
+/// gadgets an entity-appear names, a chest opening candidate (with its
+/// header's send time), the scene entered. Each matcher refuses without
+/// allocating, so every message is asked; what they find is settled
+/// against the held chests in [`apply_commands`].
+fn chest_readings(command: &GameCommand) -> Option<CommandMatch> {
+    let bytes = &command.proto_data;
     if let Some(gadgets) = matches_entity_appear(bytes) {
         return Some(CommandMatch::Gadgets(gadgets));
     }
-    if let Some(opening) = matches_chest_opening(bytes) {
+    if let Some(mut opening) = matches_chest_opening(bytes) {
+        opening.sent_ms = header_sent_ms(&command.proto_header);
         return Some(CommandMatch::ChestOpening(opening));
     }
     matches_enter_scene(bytes).map(CommandMatch::SceneEntered)
