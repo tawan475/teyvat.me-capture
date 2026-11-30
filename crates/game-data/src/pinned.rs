@@ -31,6 +31,9 @@ pub const MANIFEST: &str = "manifest.json";
 #[derive(Debug, Deserialize)]
 struct Manifest {
     id: String,
+    /// The game version ("7.2.0"); absent from older manifests.
+    #[serde(default, rename = "gameVersion")]
+    game_version: String,
 }
 
 /// A pinned copy of game data files in a folder (see the module docs).
@@ -38,6 +41,7 @@ struct Manifest {
 pub struct Pinned {
     dir: PathBuf,
     id: String,
+    game_version: Option<String>,
 }
 
 impl Pinned {
@@ -55,9 +59,11 @@ impl Pinned {
                 path.display()
             );
         }
+        let game_version = Some(manifest.game_version.trim().to_owned()).filter(|v| !v.is_empty());
         Ok(Self {
             dir: dir.to_owned(),
             id,
+            game_version,
         })
     }
 
@@ -75,6 +81,10 @@ impl Pinned {
 impl GameDataSource for Pinned {
     async fn get_latest_hash(&self) -> Result<String> {
         Ok(self.id.clone())
+    }
+
+    fn game_version(&self) -> Option<&str> {
+        self.game_version.as_deref()
     }
 
     async fn get_json_file<T: DeserializeOwned>(&self, git_ref: &str, path: &str) -> Result<T> {

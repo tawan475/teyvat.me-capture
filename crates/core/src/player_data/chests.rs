@@ -14,11 +14,17 @@
 //! Per login: [`PlayerData::reset`] forgets it, the session hand-over
 //! carries it. It stamps no data class and never starts an upload: it rides
 //! on the snapshots that happen anyway.
+//!
+//! Each opened chest carries what its opening gave (contract addition 1):
+//! the items that appeared on the ground naming the chest's entity as their
+//! owner, held a few seconds by owner until the opening notify comes, and
+//! the item hints of the game data's "opened a chest" reason decoded since
+//! the previous opening and within a second of it.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use teyvatme_protocol::{ChestOpening, GadgetSighting};
+use teyvatme_protocol::{ChestOpening, EntityAppear, GadgetSighting, ItemHint};
 
 use super::PlayerData;
 use crate::good;
@@ -33,6 +39,21 @@ pub const MAX_OPENED: usize = 2_000;
 /// A gadget's state once it is opened: a chest that appears in it is not
 /// closed, so it leaves `seen` (none ever appeared in it in the 7.2 logs).
 const OPENED_STATE: u32 = 102;
+
+/// The most owners whose ground drops are held at once, and the most items
+/// held for one owner.
+const MAX_DROP_OWNERS: usize = 256;
+const MAX_DROPS_PER_OWNER: usize = 32;
+
+/// How long a ground drop is held for its chest's opening notify (by the
+/// packets' send times; they come in the same server millisecond).
+const DROP_HOLD_MS: u64 = 5_000;
+
+/// How far from the opening (by send time) a credit is tied to it.
+const CREDIT_WINDOW_MS: u64 = 1_000;
+
+/// The most item hints held between two openings.
+const MAX_HELD_HINTS: usize = 64;
 
 /// The chests held for `gi_chests`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -71,6 +92,36 @@ pub(super) struct ChestState {
     /// The game data names no chest, and that was said.
     #[serde(skip)]
     warned_no_table: bool,
+    /// Ground drops by the entity that dropped them, waiting for that
+    /// chest's opening notify. Not handed over: drops of a chest opened
+    /// across a restart are lost (accepted).
+    #[serde(skip)]
+    drops: BTreeMap<u32, Vec<HeldDrop>>,
+    /// The chest-opening item hints since the previous opening notify.
+    #[serde(skip)]
+    hints: Vec<HeldHint>,
+    /// The game data knows no chest credit reason for its version, and that
+    /// was said.
+    #[serde(skip)]
+    warned_no_reason: bool,
+}
+
+/// An item on the ground, held for its owner's opening.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HeldDrop {
+    entity: u32,
+    item: u32,
+    count: u32,
+    /// Send time of the appear (ms), or the capture clock's.
+    at_ms: u64,
+}
+
+/// A chest-opening item hint, held for the next opening.
+#[derive(Clone, Debug, PartialEq)]
+struct HeldHint {
+    items: Vec<(u32, u32)>,
+    /// Its header's send time; without one it is tied to no opening.
+    sent_ms: Option<u64>,
 }
 
 /// The entries as they were before the first change since a scene enter.
@@ -88,9 +139,16 @@ struct Seen {
     state: u32,
     /// [`ChestState::sightings`] when it last appeared.
     order: u64,
+    /// The entity id it last appeared as (its drops name it as owner); 0 in
+    /// a hand-over from before it was kept.
+    #[serde(default)]
+    entity: u32,
+    /// Its gadget id; 0 in a hand-over from before it was kept.
+    #[serde(default)]
+    gadget: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Opened {
     scene: u32,
     tier: u8,
@@ -98,6 +156,12 @@ struct Opened {
     /// Unix seconds of the opening: its packet header's send time, else the
     /// packet's capture time.
     time: u64,
+    #[serde(default)]
+    gadget: u32,
+    /// What the opening gave: `(item id, count)` by item id, counts summed;
+    /// `None` when nothing was tied to it (unknown).
+    #[serde(default)]
+    drops: Option<Vec<(u32, u32)>>,
 }
 
 /// A coordinate as the contract writes it: rounded to 2 decimals, never
@@ -122,12 +186,14 @@ impl ChestState {
         self.opened.clear();
         self.group_scenes.clear();
         self.since_enter = Journal::default();
+        self.drops.clear();
+        self.hints.clear();
     }
 
     /// Note how `key` was before its first change since the scene enter.
     fn touch(&mut self, key: (u32, u32)) {
         if !self.since_enter.chests.contains_key(&key) {
-            let before = (self.seen.get(&key).copied(), self.opened.get(&key).copied());
+            let before = (self.seen.get(&key).copied(), self.opened.get(&key).cloned());
             self.since_enter.chests.insert(key, before);
         }
     }
@@ -164,6 +230,72 @@ impl ChestState {
     fn sees(&self, group: u32, config: u32) -> bool {
         self.seen.contains_key(&(group, config))
     }
+
+    /// Hold an item that appeared on the ground for its owner's opening:
+    /// entries older than [`DROP_HOLD_MS`] go first; the same drop entity
+    /// is held once; at most [`MAX_DROP_OWNERS`] owners (the one held
+    /// longest goes) and [`MAX_DROPS_PER_OWNER`] items each.
+    fn hold_drop(&mut self, owner: u32, held: HeldDrop) {
+        let fresh_from = held.at_ms.saturating_sub(DROP_HOLD_MS);
+        self.drops.retain(|_, items| {
+            items.retain(|item| item.at_ms >= fresh_from);
+            !items.is_empty()
+        });
+        if !self.drops.contains_key(&owner) && self.drops.len() >= MAX_DROP_OWNERS {
+            let oldest = self
+                .drops
+                .iter()
+                .min_by_key(|(_, items)| items.iter().map(|item| item.at_ms).max())
+                .map(|(owner, _)| *owner);
+            if let Some(oldest) = oldest {
+                self.drops.remove(&oldest);
+            }
+        }
+        let items = self.drops.entry(owner).or_default();
+        if items.len() < MAX_DROPS_PER_OWNER && items.iter().all(|item| item.entity != held.entity)
+        {
+            items.push(held);
+        }
+    }
+
+    /// What a chest's opening at `at_ms` (send time `sent_ms`, if known)
+    /// gave: its entity's ground drops held, and the credits since the
+    /// previous opening within [`CREDIT_WINDOW_MS`] of it; by item id,
+    /// counts summed, at most [`good::MAX_CHEST_DROP_PAIRS`] pairs; `None`
+    /// when nothing was tied. The credits held are spent either way.
+    fn take_drops(
+        &mut self,
+        entity: u32,
+        at_ms: u64,
+        sent_ms: Option<u64>,
+    ) -> Option<Vec<(u32, u32)>> {
+        let mut sums: BTreeMap<u32, u64> = BTreeMap::new();
+        if entity != 0
+            && let Some(items) = self.drops.remove(&entity)
+        {
+            for item in items {
+                if item.at_ms + DROP_HOLD_MS >= at_ms {
+                    *sums.entry(item.item).or_default() += u64::from(item.count);
+                }
+            }
+        }
+        for hint in std::mem::take(&mut self.hints) {
+            let tied = sent_ms
+                .zip(hint.sent_ms)
+                .is_some_and(|(opening, hint)| opening.abs_diff(hint) <= CREDIT_WINDOW_MS);
+            if tied {
+                for (item, count) in hint.items {
+                    *sums.entry(item).or_default() += u64::from(count);
+                }
+            }
+        }
+        let pairs: Vec<(u32, u32)> = sums
+            .into_iter()
+            .take(good::MAX_CHEST_DROP_PAIRS)
+            .map(|(item, count)| (item, u32::try_from(count).unwrap_or(u32::MAX)))
+            .collect();
+        (!pairs.is_empty()).then_some(pairs)
+    }
 }
 
 impl PlayerData {
@@ -192,6 +324,56 @@ impl PlayerData {
             return None;
         }
         self.game_data.chests().ok()
+    }
+
+    /// An entity-appear: the real chests it names
+    /// ([`Self::note_gadgets`]), and the items it shows dropped on the
+    /// ground, held by owner for that chest's opening. How many chest
+    /// entries changed.
+    pub fn note_entity_appear(&mut self, appear: &EntityAppear) -> usize {
+        let changed = self.note_gadgets(&appear.gadgets);
+        if appear.drops.is_empty() || !self.records_chests() {
+            return changed;
+        }
+        let Some(at_ms) = appear.sent_ms.or(self.clock_secs.map(|secs| secs * 1000)) else {
+            return changed;
+        };
+        for drop in &appear.drops {
+            self.chests.hold_drop(
+                drop.owner,
+                HeldDrop {
+                    entity: drop.entity,
+                    item: drop.item,
+                    count: drop.count,
+                    at_ms,
+                },
+            );
+        }
+        changed
+    }
+
+    /// An item hint: held for the next chest opening when its reason is the
+    /// game data's "opened a chest" for this game version. On a version the
+    /// game data knows no such reason for, no credit is tied (never
+    /// guessed).
+    pub fn note_item_hint(&mut self, hint: &ItemHint) {
+        if !self.records_chests() {
+            return;
+        }
+        let Some(reason) = self.game_data.chest_credit_reason() else {
+            return;
+        };
+        if hint.reason != reason {
+            return;
+        }
+        let hints = &mut self.chests.hints;
+        if hints.len() >= MAX_HELD_HINTS {
+            hints.remove(0);
+        }
+        hints.push(HeldHint {
+            items: hint.items.clone(),
+            sent_ms: hint.sent_ms,
+        });
     }
 
     /// Keep the real chests an entity-appear named. The newest appearance
@@ -234,14 +416,19 @@ impl PlayerData {
                 position: gadget.position,
                 state: gadget.state,
                 order: state.sightings,
+                entity: gadget.entity,
+                gadget: gadget.gadget,
             };
             state.touch(key);
             let reopened = state.opened.remove(&key).is_some();
             let before = state.seen.insert(key, entry);
-            if reopened
-                || before
-                    .is_none_or(|before| Seen { order: 0, ..before } != Seen { order: 0, ..entry })
-            {
+            // What the export shows: not the order, nor the entity id.
+            let shown = |seen: Seen| Seen {
+                order: 0,
+                entity: 0,
+                ..seen
+            };
+            if reopened || before.is_none_or(|before| shown(before) != shown(entry)) {
                 changed += 1;
             }
         }
@@ -275,6 +462,8 @@ impl PlayerData {
         let Some(time) = opening.sent_ms.map(|ms| ms / 1000).or(self.clock_secs) else {
             return false;
         };
+        let at_ms = opening.sent_ms.unwrap_or(time * 1000);
+        let no_reason = self.game_data.chest_credit_reason().is_none();
         let state = &mut self.chests;
         let Some(current) = state.scene else {
             return false;
@@ -309,6 +498,13 @@ impl PlayerData {
         let Some(seen) = state.seen.remove(&key) else {
             return false;
         };
+        if no_reason && !state.warned_no_reason {
+            tracing::warn!(
+                "the game data knows no chest credit reason for its version: chest drops leave out Mora, Primogems and other direct credits"
+            );
+            state.warned_no_reason = true;
+        }
+        let drops = state.take_drops(seen.entity, at_ms, opening.sent_ms);
         state.opened.insert(
             key,
             Opened {
@@ -316,6 +512,8 @@ impl PlayerData {
                 tier: seen.tier,
                 position: seen.position,
                 time,
+                gadget: seen.gadget,
+                drops,
             },
         );
         state.touch_group(group);
@@ -352,6 +550,7 @@ impl PlayerData {
     pub fn note_scene_entered(&mut self, scene: u32) {
         self.chests.scene = Some(scene);
         self.chests.since_enter = Journal::default();
+        self.chests.drops.clear();
     }
 
     /// The scene requests named a new world owner. When the player is now
@@ -361,6 +560,7 @@ impl PlayerData {
     pub(super) fn chests_world_changed(&mut self) {
         if self.in_another_world() {
             self.chests.roll_back();
+            self.chests.drops.clear();
         }
     }
 
@@ -385,6 +585,8 @@ impl PlayerData {
                 tier: seen.tier,
                 position: seen.position.map(rounded),
                 last: u64::from(seen.state),
+                gadget: (seen.gadget != 0).then_some(seen.gadget),
+                drops: None,
             })
             .collect();
         seen.sort_by_key(|chest| (chest.scene, chest.group, chest.config));
@@ -398,6 +600,13 @@ impl PlayerData {
                 tier: opened.tier,
                 position: opened.position.map(rounded),
                 last: opened.time,
+                gadget: (opened.gadget != 0).then_some(opened.gadget),
+                drops: opened.drops.as_ref().map(|pairs| {
+                    pairs
+                        .iter()
+                        .flat_map(|(item, count)| [*item, *count])
+                        .collect()
+                }),
             })
             .collect();
         opened.sort_by_key(|chest| (chest.last, chest.group, chest.config));

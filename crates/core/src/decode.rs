@@ -18,9 +18,9 @@ use std::time::{Duration, Instant};
 use teyvatme_protocol::{
     CommandMatch, GameCommand, GamePacket, GameSniffer, KeyState, PacketDirection, avatar_wardrobe,
     classify_command, classify_union, flat_message, header_sent_ms, matches_avatar_team_update,
-    matches_chest_opening, matches_enter_scene, matches_entity_appear, matches_records_message,
-    matches_scene_request, matches_scene_team_update, matches_shop_purchase, player_nickname,
-    union_commands,
+    matches_chest_opening, matches_enter_scene, matches_entity_appear, matches_item_hint,
+    matches_records_message, matches_scene_request, matches_scene_team_update,
+    matches_shop_purchase, player_nickname, union_commands,
 };
 use tokio::sync::mpsc;
 
@@ -212,6 +212,7 @@ impl DataReplacement {
                         | CommandMatch::AbyssRecords(_)
                         | CommandMatch::Gadgets(_)
                         | CommandMatch::ChestOpening(_)
+                        | CommandMatch::ItemHint(_)
                         | CommandMatch::SceneEntered(_)
                 )
         });
@@ -365,18 +366,25 @@ pub fn classify_commands(commands: &[GameCommand]) -> Vec<(u16, CommandMatch)> {
 }
 
 /// The chest state's readings of one server message (`gi_chests`): the
-/// gadgets an entity-appear names, a chest opening candidate (with its
-/// header's send time), the scene entered. Each matcher refuses without
-/// allocating, so every message is asked; what they find is settled
-/// against the held chests in [`apply_commands`].
+/// gadgets and ground drops an entity-appear names, a chest opening
+/// candidate, an item hint (each with its header's send time), the scene
+/// entered. Each matcher refuses without allocating, so every message is
+/// asked; what they find is settled against the held chests in
+/// [`apply_commands`].
 fn chest_readings(command: &GameCommand) -> Option<CommandMatch> {
     let bytes = &command.proto_data;
-    if let Some(gadgets) = matches_entity_appear(bytes) {
-        return Some(CommandMatch::Gadgets(gadgets));
+    let sent_ms = || header_sent_ms(&command.proto_header);
+    if let Some(mut appear) = matches_entity_appear(bytes) {
+        appear.sent_ms = sent_ms();
+        return Some(CommandMatch::Gadgets(appear));
     }
     if let Some(mut opening) = matches_chest_opening(bytes) {
-        opening.sent_ms = header_sent_ms(&command.proto_header);
+        opening.sent_ms = sent_ms();
         return Some(CommandMatch::ChestOpening(opening));
+    }
+    if let Some(mut hint) = matches_item_hint(bytes) {
+        hint.sent_ms = sent_ms();
+        return Some(CommandMatch::ItemHint(hint));
     }
     matches_enter_scene(bytes).map(CommandMatch::SceneEntered)
 }
@@ -414,12 +422,20 @@ pub fn apply_commands(
                 player_data.set_nickname(nickname);
                 applied.properties = true;
             }
-            CommandMatch::Gadgets(gadgets) => {
-                let kept = player_data.note_gadgets(&gadgets);
+            CommandMatch::Gadgets(appear) => {
+                let kept = player_data.note_entity_appear(&appear);
                 if kept > 0 {
-                    tracing::debug!(kept, of = gadgets.len(), "Found chests in an entity-appear");
+                    tracing::debug!(
+                        kept,
+                        of = appear.gadgets.len(),
+                        "Found chests in an entity-appear"
+                    );
                     applied.chests = true;
                 }
+            }
+            CommandMatch::ItemHint(hint) => {
+                // Held for the next chest opening; changes nothing by itself.
+                player_data.note_item_hint(&hint);
             }
             CommandMatch::ChestOpening(opening) => {
                 if player_data.note_chest_opening(opening) {

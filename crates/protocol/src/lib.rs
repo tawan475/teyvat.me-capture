@@ -78,8 +78,9 @@ pub use crate::anecdotes::{
     matches_anecdote_get_data_rsp,
 };
 pub use crate::chests::{
-    ChestOpening, GROUP_IDS, GadgetSighting, SCENE_IDS, header_sent_ms, matches_chest_opening,
-    matches_enter_scene, matches_entity_appear,
+    ChestOpening, DropSighting, EntityAppear, GROUP_IDS, GadgetSighting, ItemHint, SCENE_IDS,
+    header_sent_ms, matches_chest_opening, matches_enter_scene, matches_entity_appear,
+    matches_item_hint,
 };
 pub use crate::collections::{
     AranaraState, ArchiveTab, AvatarWardrobe, BossList, DefeatCount, EndingState, EventInfo,
@@ -2065,11 +2066,16 @@ pub enum CommandMatch {
     /// candidate, whose figures the caller labels against the layouts it
     /// knows.
     AbyssRecords(Vec<AbyssRecord>),
-    /// The gadgets an entity-appear named (see [`matches_entity_appear`]):
-    /// candidates, of which the caller keeps the real chests. Never produced
+    /// The gadgets and drops an entity-appear named (see
+    /// [`matches_entity_appear`]): candidates, of which the caller keeps the
+    /// real chests and their drops. Never produced
     /// by [`classify_command`]; `decode::classify_commands` reads it beside
     /// whatever else the message is.
-    Gadgets(Vec<GadgetSighting>),
+    Gadgets(EntityAppear),
+    /// An item hint (see [`matches_item_hint`]): the items the server
+    /// credited and why; the caller keeps the ones a chest's opening gave.
+    /// Never produced by [`classify_command`].
+    ItemHint(ItemHint),
     /// A chest opening notify candidate (see [`matches_chest_opening`]),
     /// believed only for a chest seen this login. Never produced by
     /// [`classify_command`].
@@ -2141,6 +2147,7 @@ impl CommandMatch {
             Self::AbyssRecords(_) => "abyss records",
             Self::Gadgets(_) => "gadgets",
             Self::ChestOpening(_) => "chest opening",
+            Self::ItemHint(_) => "item hint",
             Self::SceneEntered(_) => "scene entered",
         }
     }

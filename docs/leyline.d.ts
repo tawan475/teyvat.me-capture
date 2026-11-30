@@ -820,18 +820,33 @@ export interface GiChests {
   opened?: ChestOpened[]
 }
 /**
- * `[scene, group, config, tier, x, y, z, state, ...later fields]`. A tuple may grow: read the first 8
- * numbers and ignore the rest; fewer than 8 is invalid.
+ * `[scene, group, config, tier, x, y, z, state, gadget?, ...later fields]`. A tuple may grow: read the
+ * first 8 numbers and ignore the rest; fewer than 8 is invalid. An element of a type a reader does not
+ * expect is skipped, never a reason to drop the tuple or the list.
  * - scene: the scene id (3 Teyvat, 5, 6, 7, 11, 101…), 0 when Capture does not know it. Every seen
  *   chest of a group an opening named takes that opening's scene.
  * - group, config: the chest's identity (positive integers below 2^31).
  * - tier: 1-5 from the gadget's name (`…_Lv1`..`_Lv5`: Common, Exquisite, Precious, Luxurious, Lv5).
+ *   It is the model's level, not always the reward tier (Remarkable chests use an Lv4 model).
  * - x, y, z: the gadget's position in game units, rounded to 2 decimals (y is height).
  * - state: the gadget state last seen: 0 closed, 101 locked, others as sent (103, 104). Never 102.
+ * - gadget (addition 1, element 9): the chest's gadget id, its model.
  */
 export type ChestSeen = number[]
-/** `[scene, group, config, tier, x, y, z, time, ...later fields]`: time = the opening packet's capture time. */
-export type ChestOpened = number[]
+/**
+ * `[scene, group, config, tier, x, y, z, time, gadget?, drops?, ...later fields]`.
+ * - time: whole unix seconds of the opening, from the opening packet's header (`sent_ms`), else its
+ *   capture time.
+ * - gadget (addition 1, element 9): as in {@link ChestSeen}.
+ * - drops (addition 1, element 10): what the opening gave, `[id1, count1, id2, count2, …]`: one pair per
+ *   item id (counts summed, by item id, at most 32 pairs). The items that appeared on the ground naming
+ *   this chest as their owner, plus the direct credits (Mora, Primogems, sigils) the server announced
+ *   for opening a chest within a second of it (since the previous opening). Equipment is one pair per
+ *   item id with the number of pieces. Absent when unknown, never `[]`. On a game version Capture does
+ *   not know the credits' reason for, only the ground drops are listed (they can look complete without
+ *   being so). A malformed array is ignored as a whole.
+ */
+export type ChestOpened = (number | number[])[]
 
 // ── gi_off ──────────────────────────────────────────────────────── [1.18]
 

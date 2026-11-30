@@ -43,7 +43,29 @@ const MOTION_POS_FIELD: u32 = 1;
 const GADGET_ID_FIELD: u32 = 1;
 const GADGET_GROUP_FIELD: u32 = 2;
 const GADGET_CONFIG_FIELD: u32 = 3;
+/// The entity a gadget belongs to: for an item dropped on the ground, the
+/// chest (or monster) it came from.
+const GADGET_OWNER_FIELD: u32 = 4;
 const GADGET_STATE_FIELD: u32 = 6;
+/// An item lying on the ground (`SceneGadgetInfo.trifle_item`, 7.2: 67),
+/// holding the `Item` at its field 1.
+const GADGET_TRIFLE_FIELD: u32 = 67;
+const TRIFLE_ITEM_FIELD: u32 = 1;
+/// `Item`'s fields: the item id, and the material (its count at 1) or the
+/// equipment (one piece).
+const ITEM_ID_FIELD: u32 = 1;
+const ITEM_MATERIAL_FIELD: u32 = 5;
+const MATERIAL_COUNT_FIELD: u32 = 1;
+/// The appear type of things dropped into the world (`VisionType` 12): the
+/// only entity-appear whose items are read as drops.
+const APPEAR_DROP: u64 = 12;
+
+/// The most items an item hint lists; more is some other message.
+const MAX_HINT_ITEMS: usize = 64;
+/// A count an item hint or a drop may carry.
+const ITEM_COUNTS: std::ops::RangeInclusive<u64> = 1..=1_000_000;
+/// Item ids (materials 6 digits, equipment 5): positive, below 2^31.
+const ITEM_IDS: std::ops::Range<u64> = 1..(1 << 31);
 
 /// Group ids run 9 digits (a scene's block of groups, 7.2: 133001005 and
 /// the like) and stay below 2^31.
@@ -56,6 +78,8 @@ pub const SCENE_IDS: std::ops::RangeInclusive<u64> = 1..=99_999;
 /// One gadget an entity-appear named.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GadgetSighting {
+    /// The entity id it appeared as (what its drops name as their owner).
+    pub entity: u32,
     pub gadget: u32,
     pub group: u32,
     pub config: u32,
@@ -63,6 +87,45 @@ pub struct GadgetSighting {
     pub state: u32,
     /// x, y (height), z in game units (a missing coordinate is 0).
     pub position: [f32; 3],
+}
+
+/// An item that appeared on the ground, dropped by an entity (a chest, a
+/// monster): what a chest's opening left lying around.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropSighting {
+    /// The dropped item's own entity id (it may appear more than once).
+    pub entity: u32,
+    /// The entity that dropped it.
+    pub owner: u32,
+    pub item: u32,
+    /// The material's count; 1 for a piece of equipment.
+    pub count: u32,
+}
+
+/// What an entity-appear names: gadgets with their group and config, and,
+/// in an appear of dropped things, the items on the ground with their
+/// owner.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct EntityAppear {
+    pub gadgets: Vec<GadgetSighting>,
+    pub drops: Vec<DropSighting>,
+    /// The packet header's `sent_ms` when the caller read it
+    /// ([`header_sent_ms`]); the matcher leaves it `None`.
+    #[serde(default)]
+    pub sent_ms: Option<u64>,
+}
+
+/// An item hint (`ItemAddHintNotify`): the items the server credited and
+/// why (`reason`, an `ActionReason`; which one is "opened a chest" is the
+/// game data's to say per version).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemHint {
+    pub reason: u32,
+    /// `(item id, count)` in the message's order.
+    pub items: Vec<(u32, u32)>,
+    /// The packet header's `sent_ms` when the caller read it.
+    #[serde(default)]
+    pub sent_ms: Option<u64>,
 }
 
 /// An opening notify's three numbers: the group id (the one in
@@ -192,28 +255,59 @@ impl<'a> Iterator for Fields<'a> {
     }
 }
 
-/// A gadget's details (`SceneGadgetInfo`): gadget id, group, config and
-/// state, or `None` when it is not one (no gadget id, group or config).
-fn gadget(bytes: &[u8]) -> Option<(u32, u32, u32, u32)> {
-    let (mut id, mut group, mut config, mut state) = (0u64, 0u64, 0u64, 0u64);
+/// A gadget's details (`SceneGadgetInfo`) as far as the chests read them.
+#[derive(Clone, Copy, Default)]
+struct Details {
+    id: u64,
+    group: u64,
+    config: u64,
+    state: u64,
+    owner: u64,
+    /// `(item id, count)` of the item it is, lying on the ground.
+    item: Option<(u64, u64)>,
+}
+
+/// A gadget's details, or `None` when malformed.
+fn gadget(bytes: &[u8]) -> Option<Details> {
+    let mut out = Details::default();
     for field in Fields::of(bytes) {
         match field.ok()? {
-            (GADGET_ID_FIELD, Field::Varint(v)) => id = v,
-            (GADGET_GROUP_FIELD, Field::Varint(v)) => group = v,
-            (GADGET_CONFIG_FIELD, Field::Varint(v)) => config = v,
-            (GADGET_STATE_FIELD, Field::Varint(v)) => state = v,
+            (GADGET_ID_FIELD, Field::Varint(v)) => out.id = v,
+            (GADGET_GROUP_FIELD, Field::Varint(v)) => out.group = v,
+            (GADGET_CONFIG_FIELD, Field::Varint(v)) => out.config = v,
+            (GADGET_STATE_FIELD, Field::Varint(v)) => out.state = v,
+            (GADGET_OWNER_FIELD, Field::Varint(v)) => out.owner = v,
+            (GADGET_TRIFLE_FIELD, Field::Bytes(b)) => out.item = trifle_item(b),
             _ => {}
         }
     }
-    if id == 0 || group == 0 || config == 0 {
-        return None;
+    Some(out)
+}
+
+/// The item a ground item holds (`trifle_item.item`): its id and count (a
+/// material's count, 1 for equipment), or `None` when it holds none.
+fn trifle_item(bytes: &[u8]) -> Option<(u64, u64)> {
+    let mut item = None;
+    for field in Fields::of(bytes) {
+        if let (TRIFLE_ITEM_FIELD, Field::Bytes(b)) = field.ok()? {
+            item = Some(b);
+        }
     }
-    Some((
-        u32::try_from(id).ok()?,
-        u32::try_from(group).ok()?,
-        u32::try_from(config).ok()?,
-        u32::try_from(state).ok()?,
-    ))
+    let (mut id, mut count) = (0, 1);
+    for field in Fields::of(item?) {
+        match field.ok()? {
+            (ITEM_ID_FIELD, Field::Varint(v)) => id = v,
+            (ITEM_MATERIAL_FIELD, Field::Bytes(material)) => {
+                for field in Fields::of(material) {
+                    if let (MATERIAL_COUNT_FIELD, Field::Varint(v)) = field.ok()? {
+                        count = v;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (ITEM_IDS.contains(&id) && ITEM_COUNTS.contains(&count)).then_some((id, count))
 }
 
 /// The position in an entity's motion (`MotionInfo.pos`): three floats,
@@ -234,10 +328,19 @@ fn position(motion: &[u8]) -> Option<[f32; 3]> {
     out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
-/// One entry of an entity list: `Some(gadget)` for a gadget entity with its
-/// details, `Some(None)` for any other entity, `None` when it is no entity
-/// (no type and id at fields 1 and 2, or malformed).
-fn entity(bytes: &[u8]) -> Option<Option<GadgetSighting>> {
+/// What one entry of an entity list is to the chests.
+enum Entity {
+    /// A gadget with its group, config and position.
+    Gadget(GadgetSighting),
+    /// An item lying on the ground, with the entity that dropped it.
+    Drop(DropSighting),
+    /// Any other entity.
+    Other,
+}
+
+/// One entry of an entity list, or `None` when it is no entity (no type and
+/// id at fields 1 and 2, or malformed).
+fn entity(bytes: &[u8]) -> Option<Entity> {
     let (mut kind, mut id) = (None, None);
     let (mut motion, mut details) = (None, None);
     for field in Fields::of(bytes) {
@@ -250,17 +353,39 @@ fn entity(bytes: &[u8]) -> Option<Option<GadgetSighting>> {
         }
     }
     let kind = kind.filter(|kind| *kind <= MAX_ENTITY_TYPE)?;
-    id.filter(|id| *id > 0)?;
-    if kind != ENTITY_GADGET {
-        return Some(None);
+    let id = id.filter(|id| *id > 0)?;
+    let (Ok(entity), true) = (u32::try_from(id), kind == ENTITY_GADGET) else {
+        return Some(Entity::Other);
+    };
+    let Some(details) = details.and_then(gadget).filter(|d| d.id > 0) else {
+        return Some(Entity::Other);
+    };
+    if let (Some((item, count)), Ok(owner)) = (details.item, u32::try_from(details.owner))
+        && owner > 0
+    {
+        return Some(Entity::Drop(DropSighting {
+            entity,
+            owner,
+            item: item as u32,
+            count: count as u32,
+        }));
     }
-    let Some((gadget, group, config, state)) = details.and_then(gadget) else {
-        return Some(None);
+    let (Ok(gadget), Ok(group), Ok(config), Ok(state)) = (
+        u32::try_from(details.id),
+        u32::try_from(details.group),
+        u32::try_from(details.config),
+        u32::try_from(details.state),
+    ) else {
+        return Some(Entity::Other);
     };
+    if group == 0 || config == 0 {
+        return Some(Entity::Other);
+    }
     let Some(position) = motion.and_then(position) else {
-        return Some(None);
+        return Some(Entity::Other);
     };
-    Some(Some(GadgetSighting {
+    Some(Entity::Gadget(GadgetSighting {
+        entity,
         gadget,
         group,
         config,
@@ -269,46 +394,118 @@ fn entity(bytes: &[u8]) -> Option<Option<GadgetSighting>> {
     }))
 }
 
-/// The gadgets an entity-appear names (`SceneEntityAppearNotify`), or `None`
-/// when this is not one.
+/// The gadgets and drops an entity-appear names (`SceneEntityAppearNotify`),
+/// or `None` when this is not one.
 ///
 /// The shape: one repeated message field (the entity list) beside varints
 /// only (the appear type and its parameter); every entry an entity (a type
-/// and an id), at least one of them a gadget with its group and config.
-/// Every gadget is returned, chest or not: the caller keeps the ones on its
-/// allow-list.
-pub fn matches_entity_appear(bytes: &[u8]) -> Option<Vec<GadgetSighting>> {
+/// and an id), at least one of them a gadget with its group and config or,
+/// when a varint beside the list is the appear type of dropped things
+/// ([`APPEAR_DROP`]), an item on the ground naming its owner. Every gadget
+/// is returned, chest or not, and every drop, whoever its owner: the caller
+/// keeps the ones it knows.
+pub fn matches_entity_appear(bytes: &[u8]) -> Option<EntityAppear> {
     // First, without allocating: is it the shape at all?
     let mut list = None;
-    let mut gadgets = 0usize;
+    let (mut gadgets, mut drops, mut dropped) = (0usize, 0usize, false);
     for field in Fields::of(bytes) {
         match field.ok()? {
-            (_, Field::Varint(_)) => {}
+            (_, Field::Varint(value)) => dropped |= value == APPEAR_DROP,
             (number, Field::Bytes(entry)) => {
                 if *list.get_or_insert(number) != number {
                     return None;
                 }
-                if entity(entry)?.is_some() {
-                    gadgets += 1;
+                match entity(entry)? {
+                    Entity::Gadget(_) => gadgets += 1,
+                    Entity::Drop(_) => drops += 1,
+                    Entity::Other => {}
                 }
             }
             _ => return None,
         }
     }
     let list = list?;
-    if gadgets == 0 {
+    if !dropped {
+        drops = 0;
+    }
+    if gadgets == 0 && drops == 0 {
         return None;
     }
-    let mut out = Vec::with_capacity(gadgets);
+    let mut out = EntityAppear {
+        gadgets: Vec::with_capacity(gadgets),
+        drops: Vec::with_capacity(drops),
+        sent_ms: None,
+    };
     for field in Fields::of(bytes) {
         if let Ok((number, Field::Bytes(entry))) = field
             && number == list
-            && let Some(Some(sighting)) = entity(entry)
         {
-            out.push(sighting);
+            match entity(entry) {
+                Some(Entity::Gadget(sighting)) => out.gadgets.push(sighting),
+                Some(Entity::Drop(drop)) if dropped => out.drops.push(drop),
+                _ => {}
+            }
         }
     }
     Some(out)
+}
+
+/// One credited item of an item hint: `(item id, count)` from an entry of
+/// varints at fields 1 (id), 2 (count) and 4 (a guid) only.
+fn hint_item(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (mut id, mut count) = (None, None);
+    for field in Fields::of(bytes) {
+        match field.ok()? {
+            (1, Field::Varint(v)) => id = Some(v),
+            (2, Field::Varint(v)) => count = Some(v),
+            (4, Field::Varint(_)) => {}
+            _ => return None,
+        }
+    }
+    let (id, count) = (id?, count?);
+    (ITEM_IDS.contains(&id) && ITEM_COUNTS.contains(&count)).then_some((id as u32, count as u32))
+}
+
+/// An item hint (`ItemAddHintNotify`), or `None`.
+///
+/// The shape: exactly one varint (the reason) beside one or more entries
+/// (each item and its count; at most [`MAX_HINT_ITEMS`]) that hold only
+/// varints at fields 1, 2 and 4. Hints of every reason pass: the caller
+/// keeps the reason that means a chest was opened.
+pub fn matches_item_hint(bytes: &[u8]) -> Option<ItemHint> {
+    let (mut reason, mut items) = (None, 0usize);
+    for field in Fields::of(bytes) {
+        match field.ok()? {
+            (_, Field::Varint(value)) => {
+                if reason.replace(value).is_some() {
+                    return None;
+                }
+            }
+            (_, Field::Bytes(entry)) => {
+                hint_item(entry)?;
+                items += 1;
+                if items > MAX_HINT_ITEMS {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    let reason = u32::try_from(reason?).ok()?;
+    if items == 0 {
+        return None;
+    }
+    let items = Fields::of(bytes)
+        .filter_map(|field| match field {
+            Ok((_, Field::Bytes(entry))) => hint_item(entry),
+            _ => None,
+        })
+        .collect();
+    Some(ItemHint {
+        reason,
+        items,
+        sent_ms: None,
+    })
 }
 
 /// A chest opening notify *candidate* (`WorldChestOpenNotify`), or `None`.
@@ -533,11 +730,12 @@ pub(crate) mod tests {
                 ),
             ],
         );
-        let found = matches_entity_appear(&message).unwrap();
+        let found = matches_entity_appear(&message).unwrap().gadgets;
         assert_eq!(found.len(), 2);
         assert_eq!(
             found[0],
             GadgetSighting {
+                entity: 67_109_000,
                 gadget: 70_211_001,
                 group: 133_001_005,
                 config: 5001,
@@ -560,7 +758,167 @@ pub(crate) mod tests {
                 [1.0; 3],
             )],
         );
-        assert_eq!(matches_entity_appear(&moved).unwrap().len(), 1);
+        assert_eq!(matches_entity_appear(&moved).unwrap().gadgets.len(), 1);
+    }
+
+    /// An item lying on the ground, dropped by `owner`: a material with its
+    /// count, or a piece of equipment (`count` `None`).
+    pub(crate) fn drop_entity(
+        entity_id: u64,
+        owner: u64,
+        item: u64,
+        count: Option<u64>,
+    ) -> Vec<u8> {
+        let mut stack = Vec::new();
+        match count {
+            Some(count) => {
+                let mut material = Vec::new();
+                field_varint(&mut material, 1, count);
+                field_bytes(&mut stack, 5, &material);
+            }
+            None => field_bytes(&mut stack, 6, &[8, 1]),
+        }
+        let mut thing = Vec::new();
+        field_varint(&mut thing, 1, item);
+        field_varint(&mut thing, 2, (812_345_678 << 32) | 77);
+        thing.extend_from_slice(&stack);
+        let mut trifle = Vec::new();
+        field_bytes(&mut trifle, 1, &thing);
+        let mut details = Vec::new();
+        field_varint(&mut details, 1, 70_600_041);
+        field_varint(&mut details, 4, owner);
+        field_varint(&mut details, 5, 5);
+        field_bytes(&mut details, 67, &trifle);
+        let mut motion = Vec::new();
+        let mut vector = Vec::new();
+        field_float(&mut vector, 1, 1.5);
+        field_bytes(&mut motion, 1, &vector);
+        let mut entity = Vec::new();
+        field_varint(&mut entity, 1, ENTITY_GADGET);
+        field_varint(&mut entity, 2, entity_id);
+        field_bytes(&mut entity, 4, &motion);
+        field_bytes(&mut entity, 13, &details);
+        entity
+    }
+
+    /// An entity-appear of another appear type than drops (1: met).
+    fn entity_appear_met(entities: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for entity in entities {
+            field_bytes(&mut out, 2, entity);
+        }
+        field_varint(&mut out, 9, 1);
+        out
+    }
+
+    #[test]
+    fn an_appear_of_dropped_things_names_each_item_and_its_owner() {
+        let message = entity_appear(
+            2,
+            &[
+                drop_entity(67_110_001, 67_109_000, 202, Some(1234)),
+                drop_entity(67_110_002, 67_109_000, 15_401, None),
+                drop_entity(67_110_003, 67_109_555, 104_002, Some(3)),
+            ],
+        );
+        let found = matches_entity_appear(&message).unwrap();
+        assert!(found.gadgets.is_empty());
+        assert_eq!(
+            found.drops,
+            [
+                DropSighting {
+                    entity: 67_110_001,
+                    owner: 67_109_000,
+                    item: 202,
+                    count: 1234,
+                },
+                DropSighting {
+                    entity: 67_110_002,
+                    owner: 67_109_000,
+                    item: 15_401,
+                    count: 1,
+                },
+                DropSighting {
+                    entity: 67_110_003,
+                    owner: 67_109_555,
+                    item: 104_002,
+                    count: 3,
+                },
+            ]
+        );
+        // Beside gadgets in the same list.
+        let chest = gadget_entity(67_109_000, 70_211_001, 133_001_005, 5001, 0, [1.0; 3]);
+        let both = entity_appear(
+            2,
+            &[
+                chest.clone(),
+                drop_entity(67_110_001, 67_109_000, 202, Some(5)),
+            ],
+        );
+        let found = matches_entity_appear(&both).unwrap();
+        assert_eq!((found.gadgets.len(), found.drops.len()), (1, 1));
+        // Not an appear of dropped things: no drops, and without a gadget
+        // it is nothing.
+        let met = entity_appear_met(&[drop_entity(67_110_001, 67_109_000, 202, Some(5))]);
+        assert_eq!(matches_entity_appear(&met), None);
+        let met = entity_appear_met(&[chest, drop_entity(67_110_001, 67_109_000, 202, Some(5))]);
+        assert!(matches_entity_appear(&met).unwrap().drops.is_empty());
+        // No owner, no item, a count of 0, an item id of 0: no drop.
+        for bad in [
+            drop_entity(67_110_001, 0, 202, Some(5)),
+            drop_entity(67_110_001, 67_109_000, 0, Some(5)),
+            drop_entity(67_110_001, 67_109_000, 202, Some(0)),
+        ] {
+            assert_eq!(matches_entity_appear(&entity_appear(2, &[bad])), None);
+        }
+    }
+
+    fn hint(reason: u64, items: &[(u64, u64)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        field_varint(&mut out, 5, reason);
+        for (item, count) in items {
+            let mut entry = Vec::new();
+            field_varint(&mut entry, 1, *item);
+            field_varint(&mut entry, 2, *count);
+            field_bytes(&mut out, 9, &entry);
+        }
+        out
+    }
+
+    #[test]
+    fn an_item_hint_names_its_reason_and_items() {
+        let found = matches_item_hint(&hint(39, &[(202, 1234), (201, 2)])).unwrap();
+        assert_eq!(found.reason, 39);
+        assert_eq!(found.items, [(202, 1234), (201, 2)]);
+        // An entry may carry the item's guid at 4.
+        let mut message = hint(42, &[]);
+        let mut entry = Vec::new();
+        field_varint(&mut entry, 1, 15_401);
+        field_varint(&mut entry, 2, 1);
+        field_varint(&mut entry, 4, (812_345_678 << 32) | 9);
+        field_bytes(&mut message, 9, &entry);
+        assert_eq!(matches_item_hint(&message).unwrap().items, [(15_401, 1)]);
+        // Not it: no item, two varints, an entry with another field, a
+        // count of 0 or past the cap, a fixed field, too many items.
+        assert_eq!(matches_item_hint(&hint(39, &[])), None);
+        let mut two = hint(39, &[(202, 1)]);
+        field_varint(&mut two, 6, 1);
+        assert_eq!(matches_item_hint(&two), None);
+        let mut other = hint(39, &[]);
+        let mut entry = Vec::new();
+        field_varint(&mut entry, 1, 202);
+        field_varint(&mut entry, 2, 1);
+        field_varint(&mut entry, 3, 1);
+        field_bytes(&mut other, 9, &entry);
+        assert_eq!(matches_item_hint(&other), None);
+        assert_eq!(matches_item_hint(&hint(39, &[(202, 0)])), None);
+        assert_eq!(matches_item_hint(&hint(39, &[(202, 1_000_001)])), None);
+        let mut fixed = hint(39, &[(202, 1)]);
+        field_float(&mut fixed, 7, 1.0);
+        assert_eq!(matches_item_hint(&fixed), None);
+        let many: Vec<(u64, u64)> = (0..65).map(|n| (100_000 + n, 1)).collect();
+        assert_eq!(matches_item_hint(&hint(39, &many)), None);
+        assert_eq!(matches_item_hint(&[]), None);
     }
 
     #[test]
@@ -719,6 +1077,13 @@ pub(crate) mod tests {
         );
         let open = opening([(1, 133_001_007), (7, 7004), (14, 3)]);
         let scene = enter_scene(3);
+        let credit = hint(39, &[(202, 1234)]);
+        assert_eq!(matches_item_hint(&appear), None);
+        assert_eq!(matches_item_hint(&open), None);
+        assert_eq!(matches_item_hint(&scene), None);
+        assert_eq!(matches_entity_appear(&credit), None);
+        assert_eq!(matches_chest_opening(&credit), None);
+        assert_eq!(matches_enter_scene(&credit), None);
         assert_eq!(matches_chest_opening(&appear), None);
         assert_eq!(matches_enter_scene(&appear), None);
         assert_eq!(matches_entity_appear(&open), None);

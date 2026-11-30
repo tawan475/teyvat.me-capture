@@ -38,6 +38,11 @@ use crate::game_data::{
 trait GameDataSource {
     async fn get_latest_hash(&self) -> Result<String>;
     async fn get_json_file<T: DeserializeOwned>(&self, git_ref: &str, path: &str) -> Result<T>;
+
+    /// The game version the data is of ("7.2.0"), when the source says.
+    fn game_version(&self) -> Option<&str> {
+        None
+    }
 }
 
 fn lookup_text(text_map: &HashMap<u32, String>, id: u32) -> Option<&String> {
@@ -64,7 +69,7 @@ fn lookup_const_value<T: FromStr>(
     res
 }
 
-const DATABASE_VERSION: u32 = 15;
+const DATABASE_VERSION: u32 = 16;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Database {
@@ -105,6 +110,11 @@ struct Database {
     /// be read.
     #[serde(default)]
     chests: BTreeMap<u32, u8>,
+    /// The item hint's reason that means "opened a chest" in this data's
+    /// game version ([`chest_credit_reason`]); `None` for a version it is
+    /// not known for.
+    #[serde(default)]
+    chest_credit_reason: Option<u32>,
 }
 
 impl Database {
@@ -130,6 +140,7 @@ impl Database {
             exploration: Exploration::default(),
             endgame: Endgame::default(),
             chests: BTreeMap::new(),
+            chest_credit_reason: None,
         }
     }
 
@@ -175,6 +186,25 @@ pub fn chest_tier(name: &str) -> Option<u8> {
         .next()?;
     let tier = digit.checked_sub(b'0')?;
     (1..=5).contains(&tier).then_some(tier)
+}
+
+/// The item hint (`ItemAddHintNotify`) reason that means "opened a chest"
+/// (`ActionReason` OpenChest), per game version: the direct credits of a
+/// chest's opening (Mora, Primogems, sigils) are the hints of this reason.
+/// Read off the 7.2 packet logs (every hint around the 17 chest openings);
+/// a version not listed ties no credits (never guessed) until it is read
+/// the same way.
+const CHEST_CREDIT_REASONS: [(&str, u32); 1] = [("7.2", 39)];
+
+/// [`CHEST_CREDIT_REASONS`]' reason for a game version ("7.2.0" reads as
+/// "7.2"), or `None`.
+pub fn chest_credit_reason(game_version: &str) -> Option<u32> {
+    let mut parts = game_version.split('.');
+    let (major, minor) = (parts.next()?, parts.next()?);
+    CHEST_CREDIT_REASONS
+        .iter()
+        .find(|(version, _)| *version == format!("{major}.{minor}"))
+        .map(|(_, reason)| *reason)
 }
 
 /// The affix groups of artifact substat rolls, one per rarity (1★ to 5★):
@@ -407,6 +437,12 @@ impl AnimeGameData {
         Ok(&self.db()?.chests)
     }
 
+    /// The item hint reason of a chest's opening in this data's game
+    /// version ([`chest_credit_reason`]), or `None` when it is not known.
+    pub fn chest_credit_reason(&self) -> Option<u32> {
+        self.db().ok()?.chest_credit_reason
+    }
+
     pub fn has_data(&self) -> bool {
         self.db.is_some()
     }
@@ -503,6 +539,13 @@ impl AnimeGameData {
 
         tracing::info!("Downloading chests");
         db.chests = Self::fetch_chests(source, &latest_git_hash).await;
+        db.chest_credit_reason = source.game_version().and_then(chest_credit_reason);
+        if db.chest_credit_reason.is_none() {
+            tracing::info!(
+                version = source.game_version(),
+                "no chest credit reason for this game version: chest drops leave out the direct credits"
+            );
+        }
 
         self.db = Some(db);
         self.roll_tiers = OnceLock::new();
@@ -1656,6 +1699,26 @@ mod tests {
             data.chests().unwrap(),
             &BTreeMap::from([(70211001, 1), (70211012, 2), (70290100, 4)])
         );
+    }
+
+    #[test]
+    fn the_chest_credit_reason_is_known_per_game_version() {
+        assert_eq!(chest_credit_reason("7.2.0"), Some(39));
+        assert_eq!(chest_credit_reason("7.2.51"), Some(39));
+        assert_eq!(chest_credit_reason("7.3.0"), None);
+        assert_eq!(chest_credit_reason("7.20.0"), None);
+        assert_eq!(chest_credit_reason("7"), None);
+        assert_eq!(chest_credit_reason(""), None);
+    }
+
+    #[tokio::test]
+    async fn the_pinned_data_names_its_game_version() {
+        let pinned = Pinned::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../../game-data")).unwrap();
+        assert_eq!(pinned.game_version(), Some("7.2.0"));
+        // A source that does not say (the test source): no reason.
+        let mut data = AnimeGameData::new();
+        data.update_impl(&TestDataSource).await.unwrap();
+        assert_eq!(data.chest_credit_reason(), None);
     }
 
     #[tokio::test]

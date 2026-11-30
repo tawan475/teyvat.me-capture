@@ -8,7 +8,9 @@ Each release's section is its GitHub release notes (`.github/workflows/release.y
   own world, with where they are (`gi_chests`), for its map. It is off
   until you switch it on: Settings › Sharing › Chests. It only goes with
   uploads to teyvat.me, never into files you save or copy, and nothing is
-  recorded in another player's world.
+  recorded in another player's world. Each chest opened also lists what
+  it gave: the items it dropped and the Mora, Primogems and other rewards
+  the game credited for it.
 
 ## 1.18.7
 
