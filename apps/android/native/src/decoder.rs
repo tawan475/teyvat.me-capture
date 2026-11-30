@@ -996,6 +996,11 @@ fn apply(
             .map_or(0, |d| d.as_secs()),
     );
     let applied: AppliedData = decode::apply_commands(data, classified);
+    // The chests start nothing, but a logout snapshot must not be skipped
+    // while they hold news (no batch carries them).
+    if applied.chests {
+        state.live.note_chests_change();
+    }
     if !applied.any() {
         return;
     }

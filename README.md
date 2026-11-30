@@ -214,6 +214,12 @@ Some names keep irminsul's spelling on purpose, or must still be read in it:
   `"Irminsul"`. Readers must accept both (the tracker takes it as a label:
   any string up to 64 characters). New in 1.17.2: `leyline`, the Leyline
   version (`1`), on every export and upload; files from before have none.
+- **`gi_chests`** (contract v1, agreed with the tracker 2026-11-30, not
+  released yet): the chests a login's packets showed in the player's own
+  world, `seen` and `opened`, as tuples of at least 8 numbers. Tracker
+  uploads only (never a saved or copied file), never in a live batch, and
+  only with its Sharing switch on (`CHESTS_DEFAULT_ON`, off for now); the
+  17th `gi_off` name. Types in [`docs/leyline.d.ts`](docs/leyline.d.ts).
 
 </details>
 

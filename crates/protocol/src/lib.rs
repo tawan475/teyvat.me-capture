@@ -77,6 +77,10 @@ pub use crate::anecdotes::{
     AnecdoteReward, AnecdoteWish, MAX_ANECDOTE_FINISH_COUNT, MAX_ANECDOTE_STATE, MAX_ANECDOTES,
     matches_anecdote_get_data_rsp,
 };
+pub use crate::chests::{
+    ChestOpening, GROUP_IDS, GadgetSighting, SCENE_IDS, matches_chest_opening, matches_enter_scene,
+    matches_entity_appear,
+};
 pub use crate::collections::{
     AranaraState, ArchiveTab, AvatarWardrobe, BossList, DefeatCount, EndingState, EventInfo,
     EventWatcher, GLIDER_IDS, Handbook, HandbookProgress, HandbookState, HandbookTarget,
@@ -198,6 +202,7 @@ pub(crate) fn learned_test_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 mod anecdotes;
+mod chests;
 mod collections;
 mod connection;
 mod crypto;
@@ -2060,6 +2065,18 @@ pub enum CommandMatch {
     /// candidate, whose figures the caller labels against the layouts it
     /// knows.
     AbyssRecords(Vec<AbyssRecord>),
+    /// The gadgets an entity-appear named (see [`matches_entity_appear`]):
+    /// candidates, of which the caller keeps the real chests. Never produced
+    /// by [`classify_command`]; `decode::classify_commands` reads it beside
+    /// whatever else the message is.
+    Gadgets(Vec<GadgetSighting>),
+    /// A chest opening notify candidate (see [`matches_chest_opening`]),
+    /// believed only for a chest seen this login. Never produced by
+    /// [`classify_command`].
+    ChestOpening(ChestOpening),
+    /// The scene the player entered (see [`matches_enter_scene`]). Never
+    /// produced by [`classify_command`].
+    SceneEntered(u32),
 }
 
 impl CommandMatch {
@@ -2122,6 +2139,9 @@ impl CommandMatch {
             Self::Theater(_) => "theater",
             Self::StygianRecords(_) => "stygian records",
             Self::AbyssRecords(_) => "abyss records",
+            Self::Gadgets(_) => "gadgets",
+            Self::ChestOpening(_) => "chest opening",
+            Self::SceneEntered(_) => "scene entered",
         }
     }
 

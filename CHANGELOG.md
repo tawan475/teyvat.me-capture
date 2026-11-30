@@ -2,6 +2,14 @@
 
 Each release's section is its GitHub release notes (`.github/workflows/release.yaml`).
 
+## Unreleased
+
+- Teyvat.me can now tell teyvat.me which chests you saw and opened in your
+  own world, with where they are (`gi_chests`), for its map. It is off
+  until you switch it on: Settings › Sharing › Chests. It only goes with
+  uploads to teyvat.me, never into files you save or copy, and nothing is
+  recorded in another player's world.
+
 ## 1.18.7
 
 - The namecards you own now reach teyvat.me a few seconds after you open

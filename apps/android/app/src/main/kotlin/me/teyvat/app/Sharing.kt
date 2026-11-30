@@ -31,6 +31,8 @@ enum class SharePart(val key: String, @StringRes val title: Int, @StringRes val 
     Teapot("gi_teapot", R.string.share_part_teapot, R.string.share_part_teapot_line),
     Events("gi_events", R.string.share_part_events, R.string.share_part_events_line),
     Miliastra("gi_miliastra", R.string.share_part_miliastra, R.string.share_part_miliastra_line),
+    /** `gi_chests`: tracker uploads only. Opt-in while [CHESTS_DEFAULT_ON] is false; no preset changes it. */
+    Chests("gi_chests", R.string.share_part_chests, R.string.share_part_chests_line),
     ;
 
     companion object {
@@ -39,22 +41,59 @@ enum class SharePart(val key: String, @StringRes val title: Int, @StringRes val 
             R.string.share_group_builds to listOf(Characters, Weapons, Artifacts, Materials),
             R.string.share_group_account to listOf(Profile, Numbers),
             R.string.share_group_progress to listOf(Achievements, Anecdotes, Tasks, Endgame, Exploration, Collections),
-            R.string.share_group_home to listOf(Wardrobe, Teapot, Events, Miliastra),
+            R.string.share_group_home to listOf(Wardrobe, Teapot, Events, Miliastra, Chests),
         )
 
-        /** "Builds only": the four build sections and the account numbers, nothing else. */
+        /**
+         * Whether the chests ([Chests]) are shared on an install that never touched the switch, new or
+         * existing: the user's call before they ship (off until then). Equal to the desktop's
+         * `teyvatme_core::sharing::CHESTS_DEFAULT_ON`.
+         */
+        const val CHESTS_DEFAULT_ON = false
+
+        /**
+         * The saved set's word for "the chests are shared" while [CHESTS_DEFAULT_ON] is false (a name in the
+         * set says a part is off). Handed to the native side with the names; never in `gi_off`.
+         */
+        const val CHESTS_ON = "+gi_chests"
+
+        /** "Builds only": the four build sections and the account numbers, nothing else (the chests as they are). */
         val BUILDS_ONLY_OFF: Set<String> =
-            entries.filter { it !in GROUPS[0].second && it != Numbers }.map { it.key }.toSet()
+            entries.filter { it !in GROUPS[0].second && it != Numbers && it != Chests }.map { it.key }.toSet()
+
+        /** Whether [part] is off in a saved set. */
+        fun isOff(part: SharePart, off: Set<String>): Boolean =
+            part.key in off || (part == Chests && !CHESTS_DEFAULT_ON && CHESTS_ON !in off)
 
         /** The parts that are off, in the contract's order (unknown names dropped). */
-        fun off(off: Set<String>): List<SharePart> = entries.filter { it.key in off }
+        fun off(off: Set<String>): List<SharePart> = entries.filter { isOff(it, off) }
 
-        /** [off] for [NativeBridge.setSharing]. */
-        fun names(off: Set<String>): String = off(off).joinToString(",") { it.key }
+        /** The saved set for these parts off: their names, and [CHESTS_ON] when the chests are shared. */
+        fun saved(offKeys: Set<String>): Set<String> {
+            val keys = entries.filter { it.key in offKeys }.map { it.key }.toSet()
+            return if (!CHESTS_DEFAULT_ON && Chests.key !in keys) keys + CHESTS_ON else keys
+        }
 
-        /** The preset a set of switches is: a fixed one when it equals theirs (unless Custom was picked). */
+        /** The saved set with one switch flipped. */
+        fun switched(off: Set<String>, part: SharePart, on: Boolean): Set<String> {
+            val keys = off(off).map { it.key }.toSet()
+            return saved(if (on) keys - part.key else keys + part.key)
+        }
+
+        /** A preset's set ([target]) with the chests switch as [current] has it: no preset changes it. */
+        fun keepingChests(target: Set<String>, current: Set<String>): Set<String> {
+            val keys = off(target).map { it.key }.toSet() - Chests.key
+            return saved(if (isOff(Chests, current)) keys + Chests.key else keys)
+        }
+
+        /** [off] for [NativeBridge.setSharing], with [CHESTS_ON] when the chests are shared. */
+        fun names(off: Set<String>): String =
+            (off(off).map { it.key } + listOfNotNull(CHESTS_ON.takeIf { !CHESTS_DEFAULT_ON && !isOff(Chests, off) }))
+                .joinToString(",")
+
+        /** The preset a set of switches is: a fixed one when it equals theirs (unless Custom was picked). The chests are no preset's. */
         fun preset(off: Set<String>, customPicked: Boolean): SharePreset {
-            val set = off(off).map { it.key }.toSet()
+            val set = off(off).map { it.key }.toSet() - Chests.key
             return when {
                 customPicked -> SharePreset.Custom
                 set.isEmpty() -> SharePreset.Everything

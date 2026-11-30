@@ -18,8 +18,9 @@ use std::time::{Duration, Instant};
 use teyvatme_protocol::{
     CommandMatch, GameCommand, GamePacket, GameSniffer, KeyState, PacketDirection, avatar_wardrobe,
     classify_command, classify_union, flat_message, matches_avatar_team_update,
-    matches_records_message, matches_scene_request, matches_scene_team_update,
-    matches_shop_purchase, player_nickname, union_commands,
+    matches_chest_opening, matches_enter_scene, matches_entity_appear, matches_records_message,
+    matches_scene_request, matches_scene_team_update, matches_shop_purchase, player_nickname,
+    union_commands,
 };
 use tokio::sync::mpsc;
 
@@ -209,6 +210,9 @@ impl DataReplacement {
                         | CommandMatch::Theater(_)
                         | CommandMatch::StygianRecords(_)
                         | CommandMatch::AbyssRecords(_)
+                        | CommandMatch::Gadgets(_)
+                        | CommandMatch::ChestOpening(_)
+                        | CommandMatch::SceneEntered(_)
                 )
         });
         self.verdict(key, replaces)
@@ -232,6 +236,13 @@ pub struct AppliedData {
     /// A part of the planner's routine (`gi_tasks`). No timestamp of its own
     /// either, like the anecdotes.
     pub routine: bool,
+    /// The chests held for `gi_chests` changed (seen, opened, or their
+    /// scene): data only a snapshot carries, which rides on the snapshots
+    /// that happen anyway. Not in [`Self::any`]: it stamps no class, counts
+    /// nothing for live sync and never starts an upload; the apps tell live
+    /// sync (`LiveSync::note_chests_change`) so a logout snapshot is not
+    /// skipped while it holds news.
+    pub chests: bool,
     /// The Theater's season state or the Stygian Onslaught records differ
     /// from what was held: data only a snapshot carries (the live delta has
     /// no path for `gi_endgame`), and the records come after the login's
@@ -266,6 +277,7 @@ impl AppliedData {
             anecdotes: self.anecdotes || other.anecdotes,
             routine: self.routine || other.routine,
             endgame: self.endgame || other.endgame,
+            chests: self.chests || other.chests,
             live_updates: self.live_updates + other.live_updates,
         }
     }
@@ -302,7 +314,7 @@ pub fn classify_commands(commands: &[GameCommand]) -> Vec<(u16, CommandMatch)> {
                         .collect(),
                 };
             }
-            match classify_command(command) {
+            let found: Vec<(u16, CommandMatch)> = match classify_command(command) {
                 // The character message also holds the wardrobe.
                 Some(found @ CommandMatch::Avatars(_)) => std::iter::once(found)
                     .chain(avatar_wardrobe(&command.proto_data).map(CommandMatch::Wardrobe))
@@ -342,9 +354,31 @@ pub fn classify_commands(commands: &[GameCommand]) -> Vec<(u16, CommandMatch)> {
                     .chain(matches_shop_purchase(&command.proto_data).map(CommandMatch::ShopGoods))
                     .map(|found| (command.command_id, found))
                     .collect(),
-            }
+            };
+            // Read beside whatever else the message is: the chests' three
+            // messages ([`chest_readings`]).
+            let mut found = found;
+            found.extend(
+                chest_readings(&command.proto_data).map(|reading| (command.command_id, reading)),
+            );
+            found
         })
         .collect()
+}
+
+/// The chest state's readings of one server message (`gi_chests`): the
+/// gadgets an entity-appear names, a chest opening candidate, the scene
+/// entered. Each matcher refuses without allocating, so every message is
+/// asked; what they find is settled against the held chests in
+/// [`apply_commands`].
+fn chest_readings(bytes: &[u8]) -> Option<CommandMatch> {
+    if let Some(gadgets) = matches_entity_appear(bytes) {
+        return Some(CommandMatch::Gadgets(gadgets));
+    }
+    if let Some(opening) = matches_chest_opening(bytes) {
+        return Some(CommandMatch::ChestOpening(opening));
+    }
+    matches_enter_scene(bytes).map(CommandMatch::SceneEntered)
 }
 
 /// Fold classified commands into the captured data.
@@ -379,6 +413,23 @@ pub fn apply_commands(
                 tracing::info!(chars = nickname.chars().count(), "Found the nickname");
                 player_data.set_nickname(nickname);
                 applied.properties = true;
+            }
+            CommandMatch::Gadgets(gadgets) => {
+                let kept = player_data.note_gadgets(&gadgets);
+                if kept > 0 {
+                    tracing::debug!(kept, of = gadgets.len(), "Found chests in an entity-appear");
+                    applied.chests = true;
+                }
+            }
+            CommandMatch::ChestOpening(opening) => {
+                if player_data.note_chest_opening(opening) {
+                    tracing::info!("Found a chest opened");
+                    applied.chests = true;
+                }
+            }
+            CommandMatch::SceneEntered(scene) => {
+                tracing::debug!(scene, "Found the scene entered");
+                player_data.note_scene_entered(scene);
             }
             CommandMatch::SceneRequest(request) => {
                 // Changes nothing exported: it says whose world the next

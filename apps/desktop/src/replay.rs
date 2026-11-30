@@ -975,6 +975,13 @@ impl Replay {
             self.player_data.set_clock(ns / 1_000_000_000);
         }
         let applied = monitor::apply_commands(&mut self.player_data, classified);
+        // As the monitor: the chests start nothing, but keep the logout
+        // snapshot while they hold news.
+        if applied.chests
+            && let Some(journal) = &mut self.journal
+        {
+            journal.live.note_chests_change();
+        }
         if applied.any()
             && let Some(journal) = &mut self.journal
         {

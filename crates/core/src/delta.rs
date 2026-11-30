@@ -216,8 +216,10 @@ const KEYED_PARTS: &[&str] = &[
 ];
 
 /// The top-level keys no fingerprint counts: the export's own labels and
-/// clock, the parts the tracker drops (`gi_events`, `gi_miliastra`) and the
-/// endgame parts, which the attach carries.
+/// clock, the parts the tracker drops (`gi_events`, `gi_miliastra`), the
+/// endgame parts, which the attach carries, and `gi_chests`, which rides on
+/// the snapshots that happen anyway (live sync's `note_chests_change` keeps
+/// a logout snapshot that holds its news).
 const NOT_COUNTED: &[&str] = &[
     "format",
     "version",
@@ -229,6 +231,7 @@ const NOT_COUNTED: &[&str] = &[
     "gi_events",
     "gi_miliastra",
     "gi_endgame",
+    "gi_chests",
 ];
 
 /// The `gi_player` members the tracker applies from a batch besides numbers
@@ -1401,6 +1404,13 @@ mod tests {
             &|v: &mut Value| v["gi_events"]["1"]["end"] = json!(10),
             &|v: &mut Value| v["gi_miliastra"]["level"] = json!(4),
             &|v: &mut Value| v["gi_endgame"] = json!({ "theater": {} }),
+            &|v: &mut Value| {
+                v["gi_chests"] = json!({ "seen": [[3, 133_001_005, 5001, 1, 1.5, 2, 3, 0]] })
+            },
+            &|v: &mut Value| {
+                v["gi_chests"]["opened"] =
+                    json!([[3, 133_001_007, 7004, 1, 1, 2, 3, 1_796_000_000u64]])
+            },
             &|v: &mut Value| v["gi_capture"]["reason"] = json!("logout"),
             &|v: &mut Value| v["timestamp"] = json!(1_800_000_000_000u64),
             &|v: &mut Value| v["gi_player"]["ar"] = json!(60),

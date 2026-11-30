@@ -9,7 +9,7 @@ library) needs no network and no token. The build scripts
 | File | What |
 |---|---|
 | `manifest.json` | `id`: the data set (40 hex digits; it becomes the database's `git_hash` and the export's `gi_player.gameData`), `client`: the game client build it was decoded from, and each pinned file's SHA-256 |
-| `ExcelBinOutput/*.json.gz` | The tables the crate reads, plus the exploration tables (City, ReputationCity, OfferingOpenState, WorldArea), whole |
+| `ExcelBinOutput/*.json.gz` | The tables the crate reads, plus the exploration tables (City, ReputationCity, OfferingOpenState, WorldArea), whole; `GadgetExcelConfigData` cut down to its chest rows (`pin.py` `TRIMMED`) |
 | `TextMap/TextMap_MediumEN.json.gz` | English text, cut down to the text hashes those tables mention |
 | `BinOutput/Scene/Point/scene<id>_point.json.gz` | The point file of every scene WorldAreaConfigData names |
 

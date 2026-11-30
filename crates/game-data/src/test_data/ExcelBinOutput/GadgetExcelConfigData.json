@@ -1,0 +1,32 @@
+[
+  {
+    "id": 70211001,
+    "jsonName": "SceneObj_Chest_Default_Lv1",
+    "nameTextMapHash": 1,
+    "type": "Chest"
+  },
+  {
+    "id": 70211012,
+    "jsonName": "SceneObj_Chest_Locked_Lv2",
+    "type": "Chest"
+  },
+  {
+    "id": 70290100,
+    "jsonName": "SceneObj_EssenceChest_Frozen_Lv4",
+    "type": "Chest"
+  },
+  {
+    "id": 70210101,
+    "jsonName": "SceneObj_Chest_Crude_Lv1",
+    "type": "Chest"
+  },
+  {
+    "id": 70360001,
+    "jsonName": "SceneObj_SearchPoint",
+    "type": "Gadget"
+  },
+  {
+    "id": 70211099,
+    "type": "Chest"
+  }
+]

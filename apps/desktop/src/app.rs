@@ -199,7 +199,8 @@ pub struct SavedAppState {
     #[serde(default)]
     pub update_mode: Option<UpdateMode>,
     /// Settings › Sharing: the parts tracker uploads leave out (none by
-    /// default: everything is shared, as before the switches).
+    /// default: everything is shared, as before the switches, but the
+    /// chests while `teyvatme_core::sharing::CHESTS_DEFAULT_ON` is false).
     #[serde(default)]
     pub sharing_off: teyvatme_core::sharing::PartsOff,
     /// The Custom preset's own set, kept while Everything or Builds only is
@@ -3080,11 +3081,11 @@ mod tests {
         assert_eq!(back.sharing_off, state.sharing_off);
         // A part this build does not have (the extras switch a develop
         // build once saved) is dropped, and the file still loads.
-        let names = r#"["gi_player.profile","gi_teapot"]"#;
+        let names = r#"["gi_player.profile","gi_teapot","gi_chests"]"#;
         assert!(saved.contains(names), "{saved}");
         let older = saved.replace(
             names,
-            r#"["gi_player.profile","gi_characters","gi_teapot"]"#,
+            r#"["gi_player.profile","gi_characters","gi_teapot","gi_chests"]"#,
         );
         let back: SavedAppState = ron::from_str(&older).unwrap();
         assert_eq!(back.sharing_off, state.sharing_off);

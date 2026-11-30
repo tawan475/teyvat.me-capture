@@ -53,10 +53,27 @@ pub enum Part {
     Teapot,
     Events,
     Miliastra,
+    /// `gi_chests`: the chests seen and opened, with where they are.
+    /// Tracker uploads only, never in a saved file. Opt-in while
+    /// [`CHESTS_DEFAULT_ON`] is false; the presets leave it as it is.
+    Chests,
 }
 
+/// Whether the chests switch ([`Part::Chests`]) is on for an install that
+/// never touched it, new or existing: positions with times are the most
+/// sensitive thing Capture exports, so this is the user's call before the
+/// chests ship (2026-11-30: off until then).
+pub const CHESTS_DEFAULT_ON: bool = false;
+
+/// The saved setting's word for "the chests are shared" while
+/// [`CHESTS_DEFAULT_ON`] is false: a name in the saved list says a part is
+/// off, so a default of off needs a word for on. Only in saved settings and
+/// the Android hand-over, never in `gi_off`; an older build skips it like
+/// any name it does not know.
+pub const CHESTS_ON: &str = "+gi_chests";
+
 impl Part {
-    pub const ALL: [Part; 16] = [
+    pub const ALL: [Part; 17] = [
         Part::Characters,
         Part::Weapons,
         Part::Artifacts,
@@ -73,6 +90,7 @@ impl Part {
         Part::Teapot,
         Part::Events,
         Part::Miliastra,
+        Part::Chests,
     ];
 
     /// The four Genshin Optimizer sections ("Builds only" keeps these and
@@ -103,6 +121,7 @@ impl Part {
             Part::Teapot => "gi_teapot",
             Part::Events => "gi_events",
             Part::Miliastra => "gi_miliastra",
+            Part::Chests => "gi_chests",
         }
     }
 
@@ -112,18 +131,28 @@ impl Part {
 }
 
 /// The parts switched off (the saved setting). Everything is shared until
-/// something is switched off, which is what uploads always did.
+/// something is switched off, which is what uploads always did, except the
+/// chests while [`CHESTS_DEFAULT_ON`] is false.
 ///
 /// Saved as the parts' [`Part::name`]s, the contract's own strings, and read
 /// leniently: a name this build does not know (one a newer build added, or
 /// a part that was folded into another) is skipped, so a settings file
-/// never fails to load over it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// never fails to load over it. With the chests off by default, a list
+/// without [`CHESTS_ON`] has them off.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PartsOff(BTreeSet<Part>);
+
+/// A fresh install: everything shared, the chests as [`CHESTS_DEFAULT_ON`].
+impl Default for PartsOff {
+    fn default() -> Self {
+        Self::from_names([])
+    }
+}
 
 impl Serialize for PartsOff {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.off().map(Part::name))
+        let on = (!CHESTS_DEFAULT_ON && self.is_shared(Part::Chests)).then_some(CHESTS_ON);
+        serializer.collect_seq(self.off().map(Part::name).chain(on))
     }
 }
 
@@ -182,9 +211,37 @@ impl PartsOff {
     }
 
     /// From `gi_off`-style names; a name this build does not know is
-    /// skipped (the Android app hands its setting over this way).
+    /// skipped (the Android app hands its setting over this way). While
+    /// [`CHESTS_DEFAULT_ON`] is false the chests are off unless the names
+    /// hold [`CHESTS_ON`] (and not `gi_chests`).
     pub fn from_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
-        Self(names.into_iter().filter_map(Part::from_name).collect())
+        let mut on = false;
+        let mut off: BTreeSet<Part> = names
+            .into_iter()
+            .filter_map(|name| {
+                on |= name == CHESTS_ON;
+                Part::from_name(name)
+            })
+            .collect();
+        if !CHESTS_DEFAULT_ON && !on {
+            off.insert(Part::Chests);
+        }
+        Self(off)
+    }
+
+    /// The switches the presets read and set: all but the chests, which
+    /// no preset changes (they stay as the user left them).
+    pub fn preset_parts(&self) -> Self {
+        let mut parts = self.clone();
+        parts.0.remove(&Part::Chests);
+        parts
+    }
+
+    /// `self` with the chests switch as `current` has it: what picking a
+    /// preset leaves.
+    pub fn keeping_chests_of(mut self, current: &PartsOff) -> Self {
+        self.set_shared(Part::Chests, current.is_shared(Part::Chests));
+        self
     }
 }
 
@@ -306,6 +363,9 @@ impl Sharing {
         if off(Part::Miliastra) {
             good.gi_miliastra = None;
         }
+        if off(Part::Chests) {
+            good.gi_chests = None;
+        }
         good.gi_off = Some(self.off.names());
     }
 }
@@ -336,6 +396,7 @@ mod tests {
                 "gi_teapot",
                 "gi_events",
                 "gi_miliastra",
+                "gi_chests",
             ]
         );
         for part in Part::ALL {
@@ -353,13 +414,13 @@ mod tests {
 
     #[test]
     fn everything_is_shared_until_something_is_switched_off() {
-        let mut off = PartsOff::default();
+        let mut off = all_shared();
         assert!(off.all_shared());
-        assert_eq!(off.shared_count(), 16);
+        assert_eq!(off.shared_count(), 17);
         assert!(off.names().is_empty());
         off.set_shared(Part::Teapot, false);
         off.set_shared(Part::Profile, false);
-        assert_eq!(off.shared_count(), 14);
+        assert_eq!(off.shared_count(), 15);
         // In the contract's order, whatever order they were switched in.
         assert_eq!(off.names(), ["gi_player.profile", "gi_teapot"]);
         off.set_shared(Part::Teapot, true);
@@ -370,14 +431,73 @@ mod tests {
         // A part this build does not have (the extras switch a develop
         // build once saved) is dropped, not an error.
         assert_eq!(
-            serde_json::from_str::<PartsOff>(r#"["gi_characters","gi_player.profile","gi_new"]"#)
-                .unwrap(),
+            serde_json::from_str::<PartsOff>(
+                r#"["gi_characters","gi_player.profile","gi_new","+gi_chests"]"#
+            )
+            .unwrap(),
             off
         );
         assert_eq!(
-            PartsOff::from_names(["gi_teapot", "gi_future", "weapons"]).names(),
+            PartsOff::from_names(["gi_teapot", "gi_future", "weapons", CHESTS_ON]).names(),
             ["weapons", "gi_teapot"]
         );
+    }
+
+    /// Everything shared, the chests too.
+    fn all_shared() -> PartsOff {
+        PartsOff::from_names([CHESTS_ON])
+    }
+
+    #[test]
+    fn the_chests_start_as_their_default_and_their_word_for_on_is_saved() {
+        // What follows is the default of off (the user decides before the
+        // chests ship); a default of on needs no word for on.
+        if CHESTS_DEFAULT_ON {
+            return;
+        }
+        // A new install, and a setting saved before the chests existed
+        // (one with parts off, and one with none): the chests are off.
+        for off in [
+            PartsOff::default(),
+            serde_json::from_str::<PartsOff>(r#"[]"#).unwrap(),
+            serde_json::from_str::<PartsOff>(r#"["gi_teapot"]"#).unwrap(),
+            PartsOff::from_names([]),
+        ] {
+            assert!(off.is_off(Part::Chests), "{off:?}");
+        }
+        assert_eq!(PartsOff::default().names(), ["gi_chests"]);
+        // Switched on, the setting says so in its saved form (never in
+        // gi_off), and reads back on.
+        let mut off = PartsOff::default();
+        off.set_shared(Part::Chests, true);
+        assert!(off.all_shared() && off.names().is_empty());
+        let saved = serde_json::to_string(&off).unwrap();
+        assert_eq!(saved, r#"["+gi_chests"]"#);
+        assert_eq!(serde_json::from_str::<PartsOff>(&saved).unwrap(), off);
+        // Switched off again: its name, not the word.
+        off.set_shared(Part::Chests, false);
+        assert_eq!(serde_json::to_string(&off).unwrap(), r#"["gi_chests"]"#);
+        // Both: off wins.
+        assert!(PartsOff::from_names(["gi_chests", CHESTS_ON]).is_off(Part::Chests));
+    }
+
+    #[test]
+    fn the_presets_leave_the_chests_alone() {
+        let mut on = all_shared();
+        on.set_shared(Part::Teapot, false);
+        // What the presets read: the rest of the switches.
+        assert_eq!(on.preset_parts().names(), ["gi_teapot"]);
+        assert_eq!(PartsOff::default().preset_parts(), all_shared());
+        // What picking one leaves: the chests as they were.
+        let builds = PartsOff::builds_only().keeping_chests_of(&on);
+        assert!(builds.is_shared(Part::Chests));
+        assert_eq!(
+            builds.preset_parts(),
+            PartsOff::builds_only().preset_parts()
+        );
+        let everything = all_shared().keeping_chests_of(&PartsOff::default());
+        assert!(everything.is_off(Part::Chests));
+        assert_eq!(everything.preset_parts(), all_shared());
     }
 
     #[test]
@@ -399,7 +519,7 @@ mod tests {
     }
 
     fn sharing(off: &[Part], routes_by_uid: bool) -> Sharing {
-        let mut parts = PartsOff::default();
+        let mut parts = all_shared();
         for part in off {
             parts.set_shared(*part, false);
         }
@@ -431,13 +551,14 @@ mod tests {
             Part::Teapot => &["gi_teapot"],
             Part::Events => &["gi_events"],
             Part::Miliastra => &["gi_miliastra"],
+            Part::Chests => &["gi_chests"],
         }
     }
 
     #[test]
     fn with_everything_shared_the_upload_is_the_export_plus_an_empty_list() {
         let full = serde_json::to_value(full_good()).unwrap();
-        let mut sent = upload(&Sharing::default());
+        let mut sent = upload(&sharing(&[], true));
         assert_eq!(sent["gi_off"], serde_json::json!([]));
         sent.as_object_mut().unwrap().remove("gi_off");
         assert_eq!(sent, full);

@@ -2041,6 +2041,11 @@ impl Monitor {
         self.player_data
             .set_clock(chrono::Utc::now().timestamp().max(0) as u64);
         let applied = apply_commands(&mut self.player_data, classified);
+        // The chests start nothing, but a logout snapshot must not be
+        // skipped while they hold news (no batch carries them).
+        if applied.chests {
+            self.live.note_chests_change();
+        }
         if !applied.any() {
             return;
         }

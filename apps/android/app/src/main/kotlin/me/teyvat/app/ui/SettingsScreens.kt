@@ -931,9 +931,10 @@ fun SharingScreen(
                 onClick = {
                     if (option != preset) {
                         when (option) {
-                            me.teyvat.app.SharePreset.Everything -> actions.setSharing(emptySet(), false)
-                            me.teyvat.app.SharePreset.Builds -> actions.setSharing(parts.BUILDS_ONLY_OFF, false)
-                            me.teyvat.app.SharePreset.Custom -> actions.setSharing(settings.sharingCustom ?: settings.sharingOff, true)
+                            // A preset leaves the chests switch as it is.
+                            me.teyvat.app.SharePreset.Everything -> actions.setSharing(parts.keepingChests(emptySet(), settings.sharingOff), false)
+                            me.teyvat.app.SharePreset.Builds -> actions.setSharing(parts.keepingChests(parts.BUILDS_ONLY_OFF, settings.sharingOff), false)
+                            me.teyvat.app.SharePreset.Custom -> actions.setSharing(parts.keepingChests(settings.sharingCustom ?: settings.sharingOff, settings.sharingOff), true)
                         }
                     }
                 },
@@ -1032,7 +1033,7 @@ fun SharingScreen(
                     val shared = part.key !in offKeys
                     SwitchRow(
                         stringResource(part.title), stringResource(part.line), shared,
-                        { on -> actions.setSharing(if (on) offKeys - part.key else offKeys + part.key, true) },
+                        { on -> actions.setSharing(parts.switched(settings.sharingOff, part, on), true) },
                     )
                     if (!shared) {
                         val numbers = part == me.teyvat.app.SharePart.Numbers

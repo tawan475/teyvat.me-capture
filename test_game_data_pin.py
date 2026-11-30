@@ -49,6 +49,25 @@ class SelectTest(unittest.TestCase):
             self.assertNotIn(pin.POINTS.format(9), files)
             self.assertNotIn(pin.POINTS.format(4), files)
 
+    def test_the_gadget_table_keeps_only_its_chest_rows_and_no_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_set(root)
+            rows = [
+                {"id": 70211001, "jsonName": "SceneObj_Chest_Default_Lv1", "nameTextMapHash": 222},
+                {"id": 70290100, "jsonName": "SceneObj_EssenceChest_Frozen_Lv4"},
+                {"id": 70211101, "jsonName": "SceneObj_Ticket_Chest_Default_Lv5"},
+                {"id": 70360001, "jsonName": "SceneObj_SearchPoint"},
+                {"id": 70210101, "jsonName": "Gear_Chest_Default_Lv1"},
+                {"id": 70211099},
+            ]
+            write_json(root, "ExcelBinOutput/GadgetExcelConfigData.json", rows)
+            files = pin.select(root)
+            kept = json.loads(files["ExcelBinOutput/GadgetExcelConfigData.json"])
+            self.assertEqual(kept, rows[:3])
+            # Its numbers are not text hashes: 222 stays out of the text map.
+            self.assertEqual(json.loads(files[pin.TEXT_MAP]), {"111": "Kept", "1": "Also kept: an id"})
+
     def test_a_missing_table_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
