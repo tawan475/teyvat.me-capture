@@ -31,7 +31,7 @@ use crate::capture::{self, BackendType, CaptureSource, CapturedFrame, create_cap
 pub(crate) use crate::decode::{
     AppliedData, DataReplacement, DataVerdict, KeyReport, STATS_INTERVAL, SnifferEvent,
     SnifferStats, adopt_login_uid, apply_commands, changes_in, classify_commands,
-    decode_one_packet, frame_direction, full_send_in,
+    decode_one_packet, frame_direction, full_send_in, note_client_version,
 };
 use crate::game_watch::{self, GameStatus, GameWatch, SystemProcessDetector};
 use crate::i18n::{tr, trf};
@@ -2010,6 +2010,8 @@ impl Monitor {
         // because replacing restarts the automation cycle they are compared
         // against.
         let mut classified = classify_commands(&commands);
+        // The chests' credit reason follows the running client's version.
+        note_client_version(&mut self.player_data, &classified);
         self.forward_wish_events(&mut classified);
         if classified.is_empty() {
             return;
@@ -2041,6 +2043,11 @@ impl Monitor {
         self.player_data
             .set_clock(chrono::Utc::now().timestamp().max(0) as u64);
         let applied = apply_commands(&mut self.player_data, classified);
+        // The chests start nothing, but a logout snapshot must not be
+        // skipped while they hold news (no batch carries them).
+        if applied.chests {
+            self.live.note_chests_change();
+        }
         if !applied.any() {
             return;
         }

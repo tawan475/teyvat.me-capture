@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 
 use teyvatme_protocol::{
     CommandMatch, GameCommand, GamePacket, GameSniffer, KeyState, PacketDirection, avatar_wardrobe,
-    classify_command, classify_union, flat_message, matches_avatar_team_update,
-    matches_records_message, matches_scene_request, matches_scene_team_update,
+    classify_command, classify_union_commands, flat_message, header_sent_ms,
+    matches_avatar_team_update, matches_chest_opening, matches_enter_scene, matches_entity_appear,
+    matches_item_hint, matches_records_message, matches_scene_request, matches_scene_team_update,
     matches_shop_purchase, player_nickname, union_commands,
 };
 use tokio::sync::mpsc;
@@ -60,6 +61,18 @@ impl KeyReport {
             state: sniffer.key_state(),
             recovery_failed: sniffer.key_recovery_failed(),
             login_uid: sniffer.login_uid(),
+        }
+    }
+}
+
+/// Hand the running client's version (the token request at login) to the
+/// held data, before the batch's verdict: a batch held or replaced must not
+/// lose it, and the wish history takes it out of the batch. It picks the
+/// chests' credit reason ([`PlayerData::note_client_version`]).
+pub fn note_client_version(player_data: &mut PlayerData, classified: &[(u16, CommandMatch)]) {
+    for (_, found) in classified {
+        if let CommandMatch::ClientVersion(version) = found {
+            player_data.note_client_version(version);
         }
     }
 }
@@ -209,6 +222,10 @@ impl DataReplacement {
                         | CommandMatch::Theater(_)
                         | CommandMatch::StygianRecords(_)
                         | CommandMatch::AbyssRecords(_)
+                        | CommandMatch::Gadgets(_)
+                        | CommandMatch::ChestOpening(_)
+                        | CommandMatch::ItemHint(_)
+                        | CommandMatch::SceneEntered(_)
                 )
         });
         self.verdict(key, replaces)
@@ -232,6 +249,13 @@ pub struct AppliedData {
     /// A part of the planner's routine (`gi_tasks`). No timestamp of its own
     /// either, like the anecdotes.
     pub routine: bool,
+    /// The chests held for `gi_chests` changed (seen, opened, or their
+    /// scene): data only a snapshot carries, which rides on the snapshots
+    /// that happen anyway. Not in [`Self::any`]: it stamps no class, counts
+    /// nothing for live sync and never starts an upload; the apps tell live
+    /// sync (`LiveSync::note_chests_change`) so a logout snapshot is not
+    /// skipped while it holds news.
+    pub chests: bool,
     /// The Theater's season state or the Stygian Onslaught records differ
     /// from what was held: data only a snapshot carries (the live delta has
     /// no path for `gi_endgame`), and the records come after the login's
@@ -266,6 +290,7 @@ impl AppliedData {
             anecdotes: self.anecdotes || other.anecdotes,
             routine: self.routine || other.routine,
             endgame: self.endgame || other.endgame,
+            chests: self.chests || other.chests,
             live_updates: self.live_updates + other.live_updates,
         }
     }
@@ -302,7 +327,7 @@ pub fn classify_commands(commands: &[GameCommand]) -> Vec<(u16, CommandMatch)> {
                         .collect(),
                 };
             }
-            match classify_command(command) {
+            let found: Vec<(u16, CommandMatch)> = match classify_command(command) {
                 // The character message also holds the wardrobe.
                 Some(found @ CommandMatch::Avatars(_)) => std::iter::once(found)
                     .chain(avatar_wardrobe(&command.proto_data).map(CommandMatch::Wardrobe))
@@ -317,34 +342,83 @@ pub fn classify_commands(commands: &[GameCommand]) -> Vec<(u16, CommandMatch)> {
                 // Both readings: an edited team (a slot and its team) is
                 // also the shape of the game's bundle of small notifies (an
                 // id and a body). The team is believed against the held
-                // characters; the bundle's commands are read as ever.
-                None if union_commands(command).is_some() => {
-                    let mut found = classify_union(command);
-                    if let Some(teams) = matches_avatar_team_update(&command.proto_data) {
-                        found.push((command.command_id, CommandMatch::TeamUpdate(teams)));
+                // characters; the bundle's commands are read as ever, and
+                // each also for the chests (an entity-appear with ground
+                // drops came inside one): a missed drop would leave a drops
+                // list that looks complete. An inner command has no header,
+                // so the union's send time stands for it.
+                None => match union_commands(command) {
+                    Some(inner) => {
+                        let mut found = classify_union_commands(&inner);
+                        if let Some(teams) = matches_avatar_team_update(&command.proto_data) {
+                            found.push((command.command_id, CommandMatch::TeamUpdate(teams)));
+                        }
+                        found.extend(inner.iter().filter_map(|inner| {
+                            chest_readings(&inner.proto_data, &command.proto_header)
+                                .map(|reading| (inner.command_id, reading))
+                        }));
+                        found
                     }
-                    found
-                }
-                // Both readings: a lone packed list (the Serenitea Pot's
-                // music) also passes as a nested message for the character
-                // updates. Each is recognised in `apply_commands` against
-                // the held data, which no message satisfies twice.
-                None => flat_message(command)
-                    .map(CommandMatch::Flat)
-                    .into_iter()
-                    .chain(matches_records_message(&command.proto_data).map(CommandMatch::Records))
-                    .chain(
-                        matches_avatar_team_update(&command.proto_data)
-                            .map(CommandMatch::TeamUpdate),
-                    )
-                    .chain(matches_scene_team_update(&command.proto_data).map(CommandMatch::Party))
-                    // A purchase: believed against the Bargains held.
-                    .chain(matches_shop_purchase(&command.proto_data).map(CommandMatch::ShopGoods))
-                    .map(|found| (command.command_id, found))
-                    .collect(),
-            }
+                    // Both readings: a lone packed list (the Serenitea Pot's
+                    // music) also passes as a nested message for the
+                    // character updates. Each is recognised in
+                    // `apply_commands` against the held data, which no
+                    // message satisfies twice.
+                    None => flat_message(command)
+                        .map(CommandMatch::Flat)
+                        .into_iter()
+                        .chain(
+                            matches_records_message(&command.proto_data).map(CommandMatch::Records),
+                        )
+                        .chain(
+                            matches_avatar_team_update(&command.proto_data)
+                                .map(CommandMatch::TeamUpdate),
+                        )
+                        .chain(
+                            matches_scene_team_update(&command.proto_data).map(CommandMatch::Party),
+                        )
+                        // A purchase: believed against the Bargains held.
+                        .chain(
+                            matches_shop_purchase(&command.proto_data).map(CommandMatch::ShopGoods),
+                        )
+                        .map(|found| (command.command_id, found))
+                        .collect(),
+                },
+            };
+            // Read beside whatever else the message is: the chests' four
+            // messages ([`chest_readings`]).
+            let mut found = found;
+            found.extend(
+                chest_readings(&command.proto_data, &command.proto_header)
+                    .map(|reading| (command.command_id, reading)),
+            );
+            found
         })
         .collect()
+}
+
+/// The chest state's readings of one server message's body (`gi_chests`):
+/// the gadgets and ground drops an entity-appear names, a chest opening
+/// candidate, an item hint (each with `header`'s send time: the message's
+/// own, or for a command inside a `UnionCmdNotify` the union's), the scene
+/// entered. Each matcher refuses without allocating, so every message, and
+/// every command inside a union, is asked; what they find is settled
+/// against the held chests in [`apply_commands`].
+fn chest_readings(bytes: &[u8], header: &[u8]) -> Option<CommandMatch> {
+    let sent_ms = || header_sent_ms(header);
+    if let Some(mut appear) = matches_entity_appear(bytes) {
+        appear.sent_ms = sent_ms();
+        return Some(CommandMatch::Gadgets(appear));
+    }
+    if let Some(mut opening) = matches_chest_opening(bytes) {
+        opening.sent_ms = sent_ms();
+        return Some(CommandMatch::ChestOpening(opening));
+    }
+    if let Some(mut hint) = matches_item_hint(bytes) {
+        hint.sent_ms = sent_ms();
+        return Some(CommandMatch::ItemHint(hint));
+    }
+    matches_enter_scene(bytes).map(CommandMatch::SceneEntered)
 }
 
 /// Fold classified commands into the captured data.
@@ -379,6 +453,31 @@ pub fn apply_commands(
                 tracing::info!(chars = nickname.chars().count(), "Found the nickname");
                 player_data.set_nickname(nickname);
                 applied.properties = true;
+            }
+            CommandMatch::Gadgets(appear) => {
+                let kept = player_data.note_entity_appear(&appear);
+                if kept > 0 {
+                    tracing::debug!(
+                        kept,
+                        of = appear.gadgets.len(),
+                        "Found chests in an entity-appear"
+                    );
+                    applied.chests = true;
+                }
+            }
+            CommandMatch::ItemHint(hint) => {
+                // Held for the next chest opening; changes nothing by itself.
+                player_data.note_item_hint(&hint);
+            }
+            CommandMatch::ChestOpening(opening) => {
+                if player_data.note_chest_opening(opening) {
+                    tracing::info!("Found a chest opened");
+                    applied.chests = true;
+                }
+            }
+            CommandMatch::SceneEntered(scene) => {
+                tracing::debug!(scene, "Found the scene entered");
+                player_data.note_scene_entered(scene);
             }
             CommandMatch::SceneRequest(request) => {
                 // Changes nothing exported: it says whose world the next

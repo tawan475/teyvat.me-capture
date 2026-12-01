@@ -169,6 +169,9 @@ struct SnapshotFlight {
     /// holds the state of, or `None` when it may hold an older one: once
     /// stored, it acknowledges the endgame state only if no change came since.
     endgame: Option<u64>,
+    /// The chests change ([`LiveSync::note_chests_change`]) its export holds
+    /// the state of, or `None` when it may hold an older one.
+    chests: Option<u64>,
 }
 
 /// A batch in flight.
@@ -205,6 +208,10 @@ pub struct LiveHandover {
     /// snapshot, like a journal without fingerprints).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     endgame_unacked: Option<bool>,
+    /// Chests news the tracker has not stored ([`LiveSync::note_chests_change`]);
+    /// absent from an older Capture, which held no chests: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chests_unacked: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -459,6 +466,13 @@ pub struct LiveSync {
     /// The parts that kept the last logout snapshot from being a final
     /// batch ([`Self::logout_snapshot_kept`]).
     kept_parts: Vec<String>,
+    /// `gi_chests` changed and no snapshot holding it as it is now was
+    /// stored since: it is in no fingerprint and no batch, so a login that
+    /// ends with this set keeps its logout snapshot.
+    chests_unacked: bool,
+    /// Chests changes noted so far: a stored snapshot acknowledges them only
+    /// if it held the state at or after the last one.
+    chests_changes: u64,
 }
 
 const DAY_MS: u64 = 86_400_000;
@@ -522,6 +536,16 @@ impl LiveSync {
         }
     }
 
+    /// `gi_chests` differs from what was held (a chest seen or opened). It
+    /// starts no upload: the chests ride on the snapshots that happen anyway.
+    /// Only a login's end looks at it: its logout snapshot is not skipped
+    /// (a journal with nothing else open, or a final batch, would leave the
+    /// news behind: no batch carries `gi_chests`).
+    pub fn note_chests_change(&mut self) {
+        self.chests_unacked = true;
+        self.chests_changes += 1;
+    }
+
     /// The attach request finished.
     pub fn attach_answered(&mut self, answer: AttachAnswer, now_ms: u64) {
         self.attach_flight = false;
@@ -581,6 +605,7 @@ impl LiveSync {
             watching: self.watching,
             attach_wanted: self.attach_wanted,
             endgame_unacked: Some(self.endgame_unacked),
+            chests_unacked: Some(self.chests_unacked),
         })
     }
 
@@ -616,6 +641,7 @@ impl LiveSync {
         self.watching = handover.watching;
         self.attach_wanted = handover.attach_wanted;
         self.endgame_unacked = handover.endgame_unacked.unwrap_or(true);
+        self.chests_unacked = handover.chests_unacked.unwrap_or(false);
         true
     }
 
@@ -698,10 +724,13 @@ impl LiveSync {
         let Some(login) = self.login.take() else {
             return;
         };
+        // Chests news counts as open: no batch carries it, so without the
+        // logout snapshot it would be lost (contract rule 11).
         let journal_open = self.journal.as_ref().is_some_and(|journal| journal.seq > 0)
             || self.unacked.is_some()
             || self.pending > 0
-            || self.batch_flight.is_some();
+            || self.batch_flight.is_some()
+            || self.chests_unacked;
         if journal_open && self.journal.is_some() {
             let seq = self.journal.as_ref().map_or(0, |journal| journal.seq);
             self.logout_login = Some((login, seq));
@@ -822,6 +851,7 @@ impl LiveSync {
             reason,
             keyed,
             endgame: holds_endgame.then_some(self.endgame_changes),
+            chests: holds_endgame.then_some(self.chests_changes),
         });
         self.tickets
     }
@@ -841,6 +871,7 @@ impl LiveSync {
             reason,
             keyed,
             endgame,
+            chests,
             ..
         }) = self.snapshot_flight.take()
         else {
@@ -851,6 +882,9 @@ impl LiveSync {
                 // It held the endgame state at or after the last change.
                 if endgame == Some(self.endgame_changes) {
                     self.endgame_unacked = false;
+                }
+                if chests == Some(self.chests_changes) {
+                    self.chests_unacked = false;
                 }
                 self.backoff_ms = 0;
                 self.retry_at_ms = 0;
@@ -1133,6 +1167,10 @@ impl LiveSync {
         // Dropped by the tracker (or never sent): nothing else carries them.
         if self.endgame_unacked {
             return self.keep_logout_snapshot(vec!["gi_endgame".to_string()]);
+        }
+        // No batch carries the chests: their news keeps the snapshot.
+        if self.chests_unacked {
+            return self.keep_logout_snapshot(vec!["gi_chests".to_string()]);
         }
         if let Some(flight) = self.unacked.take() {
             let delta = flight.delta.clone();
@@ -2449,6 +2487,83 @@ mod tests {
         assert_eq!(batch.seq, 2);
         live.batch_answered(BatchAnswer::Duplicate, 15_300);
         assert!(!live.is_live(15_300));
+    }
+
+    #[test]
+    fn chests_start_no_upload_but_keep_the_logout_snapshot() {
+        // Seen or opened chests alone: no batch, no snapshot, nothing to
+        // wake for (they ride on the snapshots that happen anyway).
+        let mut live = live_at(0);
+        live.note_chests_change();
+        assert_eq!(live.next_tick_ms(true, 1_000), None);
+        assert_eq!(
+            live.tick(true, false, 10_000_000, || panic!("no export")),
+            Action::Nothing
+        );
+        assert_eq!(live.automation_reason(true, 1_000), None);
+        // The login ends with nothing else open: the logout snapshot still
+        // goes, or the chests' news would be left behind.
+        live.note_connection_ended();
+        assert_eq!(
+            live.tick(true, false, 10_000_100, || panic!(
+                "the snapshot builds its own"
+            )),
+            Action::Snapshot(Reason::Logout)
+        );
+        // Once a snapshot holding them is stored, the news is acknowledged:
+        // the next login ending with nothing open sends nothing.
+        let ticket = live.snapshot_started(Reason::Logout, keyed(&good(100)));
+        live.snapshot_answered(
+            ticket,
+            Some(ImportAnswer {
+                base: Some("k2".into()),
+                watching: false,
+            }),
+            10_000_200,
+        );
+        live.note_full_send();
+        let ticket = live.snapshot_started(Reason::Login, keyed(&good(100)));
+        live.snapshot_answered(
+            ticket,
+            Some(ImportAnswer {
+                base: Some("k3".into()),
+                watching: false,
+            }),
+            10_000_300,
+        );
+        live.note_connection_ended();
+        assert_eq!(live.tick(true, false, 10_000_400, || None), Action::Nothing);
+
+        // With the tracker's word for final batches: the chests' news keeps
+        // the logout snapshot (no batch carries gi_chests).
+        let mut live = ended_after_a_batch(good(100), with_materials(5));
+        live.note_chests_change();
+        assert_eq!(
+            live.tick(true, true, 15_200, export(with_materials(5))),
+            Action::Snapshot(Reason::Logout)
+        );
+        assert_eq!(live.logout_snapshot_kept(), ["gi_chests"]);
+        // A snapshot built before the last chests change acknowledges
+        // nothing; the news is handed over with the journal.
+        let mut live = live_at(0);
+        live.note_chests_change();
+        let ticket = live.snapshot_started_holding(Reason::Manual, keyed(&good(100)), false);
+        live.snapshot_answered(
+            ticket,
+            Some(ImportAnswer {
+                base: Some("k2".into()),
+                watching: false,
+            }),
+            1_000,
+        );
+        let handover = live.handover().unwrap();
+        let mut next = LiveSync::new();
+        assert!(next.resume(handover));
+        next.note_connection_ended();
+        assert_eq!(
+            next.tick(true, false, 2_000, || panic!("the snapshot builds its own")),
+            Action::Snapshot(Reason::Logout)
+        );
     }
 
     #[test]

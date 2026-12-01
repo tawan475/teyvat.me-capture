@@ -299,6 +299,8 @@
     <string name="share_part_events_line">로그인 시 진행 중인 이벤트와 진행도</string>
     <string name="share_part_miliastra">별바다 세계</string>
     <string name="share_part_miliastra_line">보유한 코스튬</string>
+    <string name="share_part_chests">보물상자</string>
+    <string name="share_part_chests_line">발견하고 연 보물상자, 그 위치와 보상. 업로드에만 포함되며 저장 파일에는 없음</string>
     <string name="update_mode_label">새 버전이 나오면</string>
     <string name="update_mode_install">자동으로 설치</string>
     <string name="update_mode_install_line">다운로드하고 검증합니다. ‘지금 설치’를 탭하세요</string>

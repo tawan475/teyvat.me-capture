@@ -299,6 +299,8 @@
     <string name="share_part_events_line">Event yang berjalan saat login dan progresnya</string>
     <string name="share_part_miliastra">Miliastra Wonderland</string>
     <string name="share_part_miliastra_line">Kostum yang dimiliki</string>
+    <string name="share_part_chests">Peti harta karun</string>
+    <string name="share_part_chests_line">Peti harta karun yang terlihat dan dibuka, lokasinya, dan isinya. Hanya unggahan, tidak pernah di file tersimpan</string>
     <string name="update_mode_label">Saat versi baru rilis</string>
     <string name="update_mode_install">Pasang otomatis</string>
     <string name="update_mode_install_line">Mengunduh dan memeriksanya; ketuk “Pasang sekarang”</string>

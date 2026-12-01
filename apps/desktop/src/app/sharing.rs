@@ -38,6 +38,7 @@ pub(super) fn part_name(part: Part) -> &'static str {
         Part::Teapot => tr("Serenitea Pot"),
         Part::Events => tr("Events"),
         Part::Miliastra => tr("Miliastra Wonderland"),
+        Part::Chests => tr("Chests"),
     }
 }
 
@@ -60,6 +61,9 @@ fn part_holds(part: Part) -> &'static str {
         Part::Teapot => tr("Comfort of each realm, realm currency"),
         Part::Events => tr("Events running at login and their progress"),
         Part::Miliastra => tr("Cosmetics owned"),
+        Part::Chests => tr(
+            "Chests seen and opened, where, and what they gave. Uploads only, never in saved files",
+        ),
     }
 }
 
@@ -75,7 +79,13 @@ const GROUPS: [&[Part]; 4] = [
         Part::Exploration,
         Part::Collections,
     ],
-    &[Part::Wardrobe, Part::Teapot, Part::Events, Part::Miliastra],
+    &[
+        Part::Wardrobe,
+        Part::Teapot,
+        Part::Events,
+        Part::Miliastra,
+        Part::Chests,
+    ],
 ];
 
 fn group_name(index: usize) -> &'static str {
@@ -95,13 +105,15 @@ enum Preset {
 }
 
 /// The preset a set of switches is: one of the two fixed ones when it
-/// equals theirs (unless Custom was picked), else Custom.
+/// equals theirs (unless Custom was picked), else Custom. The chests switch
+/// is no preset's: it is not read here.
 fn preset_of(off: &PartsOff, custom_picked: bool) -> Preset {
+    let off = off.preset_parts();
     if custom_picked {
         Preset::Custom
     } else if off.all_shared() {
         Preset::Everything
-    } else if *off == PartsOff::builds_only() {
+    } else if off == PartsOff::builds_only().preset_parts() {
         Preset::Builds
     } else {
         Preset::Custom
@@ -200,12 +212,20 @@ impl TeyvatmeApp {
                 self.saved_state.sharing_custom = Some(self.saved_state.sharing_off.clone());
             }
             let before = self.saved_state.sharing_off.clone();
+            // A preset leaves the chests switch as it is.
             match picked {
-                Preset::Everything => self.saved_state.sharing_off = PartsOff::default(),
-                Preset::Builds => self.saved_state.sharing_off = PartsOff::builds_only(),
+                Preset::Everything => {
+                    self.saved_state.sharing_off = PartsOff::default()
+                        .preset_parts()
+                        .keeping_chests_of(&before)
+                }
+                Preset::Builds => {
+                    self.saved_state.sharing_off =
+                        PartsOff::builds_only().keeping_chests_of(&before)
+                }
                 Preset::Custom => {
                     if let Some(custom) = self.saved_state.sharing_custom.clone() {
-                        self.saved_state.sharing_off = custom;
+                        self.saved_state.sharing_off = custom.keeping_chests_of(&before);
                     }
                 }
             }

@@ -69,6 +69,8 @@
   "Check the log first: at Verbose trace it holds your account's game data": "請先檢查日誌：在「詳細（trace）」層級下，它包含你帳號的遊戲資料",
   "Checking for updates": "正在檢查更新",
   "Checking game data": "正在檢查遊戲資料",
+  "Chests": "寶箱",
+  "Chests seen and opened, where, and what they gave. Uploads only, never in saved files": "看到和開啟的寶箱、其位置及所得物品。僅隨上傳傳送，不寫入儲存的檔案",
   "China": "中國",
   "Choose": "選擇",
   "Choose a folder": "選擇資料夾",

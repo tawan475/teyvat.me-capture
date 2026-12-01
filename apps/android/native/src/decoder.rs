@@ -915,6 +915,10 @@ fn handle(state: &mut State, event: SnifferEvent, at: u64, hub: &WishHub) {
                 return;
             }
             let mut classified = decode::classify_commands(&commands);
+            // The chests' credit reason follows the running client's version.
+            if let Some(data) = &mut state.player_data {
+                decode::note_client_version(data, &classified);
+            }
             // Wish history messages are not account data: they go to the
             // wish key's hub, not into the batch that may replace the data.
             let events = take_wish_events(&mut classified);
@@ -996,6 +1000,11 @@ fn apply(
             .map_or(0, |d| d.as_secs()),
     );
     let applied: AppliedData = decode::apply_commands(data, classified);
+    // The chests start nothing, but a logout snapshot must not be skipped
+    // while they hold news (no batch carries them).
+    if applied.chests {
+        state.live.note_chests_change();
+    }
     if !applied.any() {
         return;
     }

@@ -299,6 +299,8 @@
     <string name="share_part_events_line">กิจกรรมที่เปิดอยู่ตอนล็อกอินและความคืบหน้า</string>
     <string name="share_part_miliastra">แดนอัศจรรย์พันดารา</string>
     <string name="share_part_miliastra_line">สกินที่มี</string>
+    <string name="share_part_chests">หีบสมบัติ</string>
+    <string name="share_part_chests_line">หีบสมบัติที่เห็นและเปิดแล้ว พร้อมตำแหน่งและสิ่งที่ได้รับ ส่งเฉพาะตอนอัปโหลด ไม่อยู่ในไฟล์ที่บันทึก</string>
     <string name="update_mode_label">เมื่อมีเวอร์ชันใหม่ออก</string>
     <string name="update_mode_install">ติดตั้งอัตโนมัติ</string>
     <string name="update_mode_install_line">ดาวน์โหลดและตรวจสอบ แล้วแตะ “ติดตั้งเลย”</string>

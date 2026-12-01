@@ -299,6 +299,8 @@
     <string name="share_part_events_line">登录时进行中的活动及其进度</string>
     <string name="share_part_miliastra">千星奇域</string>
     <string name="share_part_miliastra_line">已拥有的装扮</string>
+    <string name="share_part_chests">宝箱</string>
+    <string name="share_part_chests_line">看到和开启的宝箱、其位置及所得物品。仅随上传发送，不写入保存的文件</string>
     <string name="update_mode_label">有新版本时</string>
     <string name="update_mode_install">自动安装</string>
     <string name="update_mode_install_line">下载并校验；点按“立即安装”</string>

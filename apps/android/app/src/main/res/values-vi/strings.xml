@@ -299,6 +299,8 @@
     <string name="share_part_events_line">Sự kiện đang diễn ra lúc đăng nhập và tiến độ</string>
     <string name="share_part_miliastra">Thiên Tinh Kỳ Vực</string>
     <string name="share_part_miliastra_line">Ngoại hình đã có</string>
+    <string name="share_part_chests">Rương</string>
+    <string name="share_part_chests_line">Rương đã thấy và đã mở, vị trí và vật phẩm nhận được. Chỉ khi tải lên, không bao giờ có trong tệp đã lưu</string>
     <string name="update_mode_label">Khi có phiên bản mới</string>
     <string name="update_mode_install">Tự động cài đặt</string>
     <string name="update_mode_install_line">Tải về và kiểm tra; chạm “Cài đặt ngay”</string>

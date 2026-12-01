@@ -299,6 +299,8 @@
     <string name="share_part_events_line">Beim Login laufende Aktionen und ihr Fortschritt</string>
     <string name="share_part_miliastra">Miliastra Wonderland</string>
     <string name="share_part_miliastra_line">Looks im Besitz</string>
+    <string name="share_part_chests">Truhen</string>
+    <string name="share_part_chests_line">Gesehene und geöffnete Truhen, wo sie stehen und was sie gaben. Nur Uploads, nie in gespeicherten Dateien</string>
     <string name="update_mode_label">Wenn eine neue Version da ist</string>
     <string name="update_mode_install">Von selbst installieren</string>
     <string name="update_mode_install_line">Lädt es herunter und prüft es; tippe auf „Jetzt installieren“</string>

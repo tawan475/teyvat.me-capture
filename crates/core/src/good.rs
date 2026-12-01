@@ -205,6 +205,13 @@ pub struct Good {
     /// Onslaught's records, as the game last sent each.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub gi_endgame: Option<GiEndgame>,
+    /// The real tiered chests this login's packets showed in the player's
+    /// own world: those still closed, and those opened while Capture ran
+    /// (contract v1). Tracker uploads only: never in a file saved to a
+    /// folder or the clipboard ([`crate::player_data::ExportSettings`]'s
+    /// `chests`). Omitted when nothing was seen, never `{}`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub gi_chests: Option<GiChests>,
     /// The parts the user does not share with the tracker
     /// ([`crate::sharing`]), by name; empty when all are shared. Tracker
     /// uploads only: never in a file saved to a folder.
@@ -237,6 +244,153 @@ impl Good {
         let _reset = Reset;
         OMITTED_SECTIONS.with(|omitted| omitted.set(bits));
         serde_json::to_string(self)
+    }
+}
+
+/// `gi_chests` (contract v1): each list omitted when empty, never `[]`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct GiChests {
+    /// Chests that appeared this login and were still closed when the file
+    /// was made, by scene, group, config.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub seen: Option<Vec<GiChest>>,
+    /// Chests opened in the player's own world this login while Capture
+    /// ran, oldest first (by time, group, config).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub opened: Option<Vec<GiChest>>,
+}
+
+/// One chest, written as the contract's tuple `[scene, group, config, tier,
+/// x, y, z, last]`: `last` is the state last seen (`seen`) or the unix
+/// seconds it was opened at (`opened`). A tuple may grow: a reader takes
+/// the first 8 numbers and ignores the rest, and refuses fewer. Addition 1
+/// appends element 9, `gadget`, and on an opened chest element 10, its
+/// `drops`; an element of another type than expected is skipped, never a
+/// reason to refuse the tuple.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GiChest {
+    /// 0 when the scene is not known.
+    pub scene: u32,
+    pub group: u32,
+    pub config: u32,
+    /// 1-5 (Common, Exquisite, Precious, Luxurious, Lv5).
+    pub tier: u8,
+    /// x, y (height), z in game units, rounded to 2 decimals.
+    pub position: [f64; 3],
+    pub last: u64,
+    /// Element 9: the chest's gadget id (its model; its `_Lv` is the
+    /// model's level, not always the reward tier).
+    pub gadget: Option<u32>,
+    /// Element 10 of an opened chest: what its opening gave, `[id1, count1,
+    /// id2, count2, …]` (one pair per item id, counts summed, by item id, at
+    /// most [`MAX_CHEST_DROP_PAIRS`] pairs). `None` when unknown, never
+    /// empty.
+    pub drops: Option<Vec<u32>>,
+}
+
+/// The most item pairs a chest's drops list.
+pub const MAX_CHEST_DROP_PAIRS: usize = 32;
+
+/// A tuple element read leniently: a value of the expected type, or
+/// anything else (skipped).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Lenient<T> {
+    Value(T),
+    #[allow(dead_code)]
+    Other(serde::de::IgnoredAny),
+}
+
+/// A drops array as the contract allows it, or `None` (ignored as a whole):
+/// integers, pairs, counts of at least 1, at most [`MAX_CHEST_DROP_PAIRS`]
+/// pairs.
+fn chest_drops(numbers: Vec<u64>) -> Option<Vec<u32>> {
+    if numbers.is_empty()
+        || !numbers.len().is_multiple_of(2)
+        || numbers.len() > 2 * MAX_CHEST_DROP_PAIRS
+        || numbers.chunks(2).any(|pair| pair[1] < 1)
+    {
+        return None;
+    }
+    numbers.into_iter().map(|n| u32::try_from(n).ok()).collect()
+}
+
+impl Serialize for GiChest {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeTuple;
+        let len = 8
+            + usize::from(self.gadget.is_some() || self.drops.is_some())
+            + usize::from(self.drops.is_some());
+        let mut tuple = serializer.serialize_tuple(len)?;
+        tuple.serialize_element(&self.scene)?;
+        tuple.serialize_element(&self.group)?;
+        tuple.serialize_element(&self.config)?;
+        tuple.serialize_element(&self.tier)?;
+        for coordinate in self.position {
+            tuple.serialize_element(&coordinate)?;
+        }
+        tuple.serialize_element(&self.last)?;
+        if self.gadget.is_some() || self.drops.is_some() {
+            tuple.serialize_element(&self.gadget.unwrap_or(0))?;
+        }
+        if let Some(drops) = &self.drops {
+            tuple.serialize_element(drops)?;
+        }
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for GiChest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Tuple;
+        impl<'de> serde::de::Visitor<'de> for Tuple {
+            type Value = GiChest;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a chest: a list of at least 8 numbers")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<GiChest, A::Error> {
+                let short = |at| serde::de::Error::invalid_length(at, &self);
+                let scene = seq.next_element()?.ok_or_else(|| short(0))?;
+                let group = seq.next_element()?.ok_or_else(|| short(1))?;
+                let config = seq.next_element()?.ok_or_else(|| short(2))?;
+                let tier = seq.next_element()?.ok_or_else(|| short(3))?;
+                let mut position = [0f64; 3];
+                for (at, coordinate) in position.iter_mut().enumerate() {
+                    *coordinate = seq.next_element()?.ok_or_else(|| short(4 + at))?;
+                }
+                let last = seq.next_element()?.ok_or_else(|| short(7))?;
+                let mut gadget = None;
+                let mut drops = None;
+                if let Some(element) = seq.next_element::<Lenient<u32>>()? {
+                    if let Lenient::Value(id) = element {
+                        gadget = Some(id);
+                    }
+                    if let Some(Lenient::Value(numbers)) =
+                        seq.next_element::<Lenient<Vec<u64>>>()?
+                    {
+                        drops = chest_drops(numbers);
+                    }
+                }
+                // Later fields: read past, not kept.
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(GiChest {
+                    scene,
+                    group,
+                    config,
+                    tier,
+                    position,
+                    last,
+                    gadget,
+                    drops,
+                })
+            }
+        }
+        deserializer.deserialize_seq(Tuple)
     }
 }
 
@@ -1650,6 +1804,28 @@ pub(crate) mod tests {
                     }],
                 }),
             }),
+            gi_chests: Some(GiChests {
+                seen: Some(vec![GiChest {
+                    scene: 3,
+                    group: 133_001_005,
+                    config: 5001,
+                    tier: 1,
+                    position: [2310.12, 250.5, -760.34],
+                    last: 0,
+                    gadget: Some(70_210_011),
+                    drops: None,
+                }]),
+                opened: Some(vec![GiChest {
+                    scene: 3,
+                    group: 133_001_007,
+                    config: 7004,
+                    tier: 1,
+                    position: [2401.0, 240.1, -802.6],
+                    last: 1_796_000_000,
+                    gadget: Some(70_210_011),
+                    drops: Some(vec![201, 2, 202, 1234]),
+                }]),
+            }),
             gi_off: None,
         }
     }
@@ -1704,6 +1880,7 @@ pub(crate) mod tests {
                 "gi_anecdotes",
                 "gi_capture",
                 "gi_characters",
+                "gi_chests",
                 "gi_collections",
                 "gi_endgame",
                 "gi_events",
@@ -1971,6 +2148,7 @@ pub(crate) mod tests {
             gi_miliastra: None,
             gi_exploration: None,
             gi_endgame: None,
+            gi_chests: None,
             gi_off: None,
         };
 
@@ -1984,6 +2162,7 @@ pub(crate) mod tests {
         assert!(!object.contains_key("gi_anecdotes"));
         assert!(!object.contains_key("gi_capture"));
         assert!(!object.contains_key("gi_tasks"));
+        assert!(!object.contains_key("gi_chests"));
     }
 
     #[test]

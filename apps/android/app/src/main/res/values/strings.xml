@@ -304,6 +304,8 @@
     <string name="share_part_events_line">Events running at login and their progress</string>
     <string name="share_part_miliastra">Miliastra Wonderland</string>
     <string name="share_part_miliastra_line">Cosmetics owned</string>
+    <string name="share_part_chests">Chests</string>
+    <string name="share_part_chests_line">Chests seen and opened, where, and what they gave. Uploads only, never in saved files</string>
     <string name="update_mode_label">When a new version is out</string>
     <string name="update_mode_install">Install by itself</string>
     <string name="update_mode_install_line">Downloads and checks it; tap Install now</string>

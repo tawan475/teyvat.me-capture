@@ -299,6 +299,8 @@
     <string name="share_part_events_line">Événements en cours à la connexion et leur progression</string>
     <string name="share_part_miliastra">Paradisia milliastral</string>
     <string name="share_part_miliastra_line">Ensembles possédés</string>
+    <string name="share_part_chests">Coffres</string>
+    <string name="share_part_chests_line">Coffres vus et ouverts, leur emplacement et ce qu\'ils ont donné. Envois uniquement, jamais dans les fichiers enregistrés</string>
     <string name="update_mode_label">Quand une nouvelle version sort</string>
     <string name="update_mode_install">Installer automatiquement</string>
     <string name="update_mode_install_line">La télécharge et la vérifie ; touche « Installer maintenant »</string>

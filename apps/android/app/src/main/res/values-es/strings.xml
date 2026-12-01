@@ -299,6 +299,8 @@
     <string name="share_part_events_line">Eventos activos al iniciar sesión y su progreso</string>
     <string name="share_part_miliastra">Edén Miliastra</string>
     <string name="share_part_miliastra_line">Aspectos obtenidos</string>
+    <string name="share_part_chests">Cofres</string>
+    <string name="share_part_chests_line">Cofres vistos y abiertos, dónde están y lo que dieron. Solo en subidas, nunca en archivos guardados</string>
     <string name="update_mode_label">Cuando sale una versión nueva</string>
     <string name="update_mode_install">Instalar por sí sola</string>
     <string name="update_mode_install_line">La descarga y la comprueba; toca «Instalar ahora»</string>

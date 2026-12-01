@@ -299,6 +299,8 @@
     <string name="share_part_events_line">ログイン時に開催中のイベントとその進捗</string>
     <string name="share_part_miliastra">星々の幻境</string>
     <string name="share_part_miliastra_line">所持している衣装</string>
+    <string name="share_part_chests">宝箱</string>
+    <string name="share_part_chests_line">見つけた宝箱と開けた宝箱、その場所と中身。アップロードのみ、保存ファイルには含まれません</string>
     <string name="update_mode_label">新しいバージョンが公開されたとき</string>
     <string name="update_mode_install">自動でインストール</string>
     <string name="update_mode_install_line">ダウンロードして検証します。「今すぐインストール」をタップしてください</string>

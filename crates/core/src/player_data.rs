@@ -24,6 +24,7 @@ use teyvatme_protocol::{
 use crate::good::{self, fake_uninitialized_4th_line};
 
 mod avatar_change;
+mod chests;
 mod collections;
 
 pub use collections::{CollectionPart, LoneList};
@@ -513,6 +514,13 @@ pub struct ExportSettings {
     /// no use for it.
     #[serde(default)]
     pub item_guids: bool,
+
+    /// Put `gi_chests` in. Tracker uploads only (the contract: never a file
+    /// saved to a folder, never the clipboard): set by [`Self::for_tracker`]
+    /// alone, and never saved with the user's settings, so settings read
+    /// back from a file always leave it out.
+    #[serde(skip)]
+    pub chests: bool,
 }
 
 /// What a fresh install exports: every category, with the default minimums.
@@ -534,6 +542,7 @@ impl Default for ExportSettings {
             min_weapon_ascension: 0,
             min_weapon_rarity: 3,
             item_guids: false,
+            chests: false,
         }
     }
 }
@@ -580,6 +589,7 @@ impl ExportSettings {
             min_weapon_ascension: 0,
             min_weapon_rarity: 0,
             item_guids: true,
+            chests: true,
         }
     }
 }
@@ -765,6 +775,15 @@ pub struct PlayerHandover {
     /// from 1.18.4 and earlier: the item guids' vote answers then.
     #[serde(default)]
     login_uid: Option<u32>,
+    /// `gi_chests`' seen and opened chests this login (absent before the
+    /// chests: none).
+    #[serde(default)]
+    chests: chests::ChestState,
+    /// The running client's version ([`PlayerData::note_client_version`]).
+    /// Absent in a hand-over from builds before it: the chests' direct
+    /// credits then wait for the next login's token request.
+    #[serde(default)]
+    client_version: Option<String>,
 }
 
 impl PlayerHandover {
@@ -917,6 +936,13 @@ pub struct PlayerData {
     endgame: endgame::EndgameState,
     /// Not account data: kept by [`reset`](Self::reset).
     commission_reward: CommissionReward,
+    /// `gi_chests`: the chests seen and opened this login.
+    chests: chests::ChestState,
+    /// The running game client's version ("OSRELWin7.2.0_R…"), from its
+    /// token request at login; `None` until one came. Not account data:
+    /// kept by [`reset`](Self::reset) (the token request comes before the
+    /// login's data that replaces the held account).
+    client_version: Option<String>,
 }
 
 /// The Serenitea Pot's music ids lie in this range (7.1: Radiant Spincrystals
@@ -958,6 +984,8 @@ impl PlayerData {
             exploration: exploration::ExplorationState::default(),
             endgame: endgame::EndgameState::default(),
             commission_reward: CommissionReward::default(),
+            chests: chests::ChestState::default(),
+            client_version: None,
             sharing: crate::sharing::Sharing::default(),
         }
     }
@@ -965,6 +993,11 @@ impl PlayerData {
     /// Which parts tracker uploads leave out ([`Self::live_export`]). A
     /// setting, not captured data: clearing the data keeps it.
     pub fn set_sharing(&mut self, sharing: crate::sharing::Sharing) {
+        // The chests are recorded only while shared: switched off, what was
+        // held goes (switched on again, recording starts from then).
+        if sharing.off.is_off(crate::sharing::Part::Chests) {
+            self.chests.forget_chests();
+        }
         self.sharing = sharing;
     }
 
@@ -1008,6 +1041,7 @@ impl PlayerData {
         self.profiles.clear();
         self.spincrystals = None;
         self.collections = collections::CollectionsState::default();
+        self.chests = chests::ChestState::default();
         self.exploration = exploration::ExplorationState::default();
         self.endgame = endgame::EndgameState::default();
         self.character_equip_guid_map.clear();
@@ -2342,6 +2376,8 @@ impl PlayerData {
             endgame: self.endgame.clone(),
             commission_reward: self.commission_reward.clone(),
             login_uid: self.login_uid,
+            chests: self.chests.clone(),
+            client_version: self.client_version.clone(),
         }
     }
 
@@ -2389,6 +2425,10 @@ impl PlayerData {
         self.exploration = handover.exploration;
         self.endgame = handover.endgame;
         self.commission_reward = handover.commission_reward;
+        // The world's owner came with the exploration state: unknown, and
+        // nothing is recorded until the scene requests say (contract rule 4).
+        self.chests = handover.chests.resumed(self.world_known());
+        self.client_version = handover.client_version;
         unreadable
     }
 
@@ -2642,6 +2682,12 @@ impl PlayerData {
             gi_wardrobe: self.export_wardrobe(),
             gi_exploration: self.export_exploration(),
             gi_endgame: self.export_endgame(),
+            // Tracker uploads only.
+            gi_chests: if settings.chests {
+                self.export_chests()
+            } else {
+                None
+            },
             gi_off: None,
         };
 
@@ -3465,6 +3511,10 @@ mod tests {
         exploration: &'static str,
         /// The `endgame` object's inside; empty leaves it out.
         endgame: &'static str,
+        /// The `chests` map's inside (gadget id → tier); empty leaves it out.
+        chests: &'static str,
+        /// The item hint reason of a chest's opening; `None` leaves it out.
+        chest_credit_reason: Option<u32>,
     }
 
     impl TestGameData {
@@ -3491,7 +3541,7 @@ mod tests {
                     "spincrystals": {{{}}},
                     "recipes": {{{}}},
                     "crafting": {{{}}},
-                    "id_tables": {{{}}}{}{}
+                    "id_tables": {{{}}}{}{}{}{}
                 }}"#,
                 self.affix_map,
                 self.artifact_map,
@@ -3514,6 +3564,15 @@ mod tests {
                     String::new()
                 } else {
                     format!(r#", "endgame": {{{}}}"#, self.endgame)
+                },
+                if self.chests.is_empty() {
+                    String::new()
+                } else {
+                    format!(r#", "chests": {{{}}}"#, self.chests)
+                },
+                match self.chest_credit_reason {
+                    Some(reason) => format!(r#", "chest_credit_reason": {reason}"#),
+                    None => String::new(),
                 },
             );
             AnimeGameData::new_from_reader(json.as_bytes()).unwrap()
@@ -8042,5 +8101,1135 @@ mod tests {
         let good: good::Good = serde_json::from_str(old).unwrap();
         assert_eq!(good.leyline, 0);
         assert_eq!(serde_json::to_string(&good).unwrap(), old);
+    }
+
+    /// Game data knowing three chests (tiers 1, 2 and 4) and the scenes the
+    /// scene requests are checked against, with the chests switch on.
+    /// Made-up ids throughout.
+    fn chest_data() -> PlayerData {
+        let mut data = PlayerData::new(
+            TestGameData {
+                exploration: r#""cities": [1], "reputation_cities": [1], "offerings": [1],
+                    "areas": [1], "scene_points": {"3": [7], "5": [1], "6": [2]}"#,
+                chests: r#""70211001": 1, "70211012": 2, "70290100": 4"#,
+                chest_credit_reason: Some(39),
+                ..Default::default()
+            }
+            .build(),
+        );
+        let mut item = Item::new();
+        item.guid = (812_345_678_u64 << 32) | 5;
+        item.item_id = 104_001;
+        item.mut_material().count = 1;
+        data.process_items(&[item]);
+        data.set_clock(1_796_000_000);
+        data.note_client_version(CLIENT_7_2);
+        share_chests(&mut data, true);
+        data
+    }
+
+    /// A running 7.2 client, as its token request names it.
+    const CLIENT_7_2: &str = "OSRELWin7.2.0_R11111111_S22222222_D33333333";
+
+    fn share_chests(data: &mut PlayerData, on: bool) {
+        use crate::sharing::{CHESTS_ON, PartsOff, Sharing};
+        data.set_sharing(Sharing {
+            off: if on {
+                PartsOff::from_names([CHESTS_ON])
+            } else {
+                PartsOff::from_names(["gi_chests"])
+            },
+            routes_by_uid: true,
+        });
+    }
+
+    fn sighting(
+        gadget: u32,
+        group: u32,
+        config: u32,
+        state: u32,
+    ) -> teyvatme_protocol::GadgetSighting {
+        teyvatme_protocol::GadgetSighting {
+            entity: 67_100_000 + config,
+            gadget,
+            group,
+            config,
+            state,
+            position: [2310.123, 250.5, -760.344],
+        }
+    }
+
+    fn chests_of(data: &PlayerData) -> serde_json::Value {
+        let (good, _) = data.export_at(&ExportSettings::for_tracker(), NOW_SECS * 1000);
+        serde_json::to_value(&good).unwrap()["gi_chests"].clone()
+    }
+
+    /// An opening notify as 7.2 sends it: the config at field 7, the scene
+    /// at field 14 (the matcher puts the smaller value first).
+    fn opening(group: u32, config: u32, scene: u32) -> teyvatme_protocol::ChestOpening {
+        let mut others = [(7, config), (14, scene)];
+        others.sort_unstable_by_key(|(_, value)| *value);
+        teyvatme_protocol::ChestOpening {
+            group,
+            others,
+            sent_ms: None,
+        }
+    }
+
+    fn ask_world(data: &mut PlayerData, owner: u32) {
+        for scene in [3, 5, 6] {
+            data.note_scene_request(1649, teyvatme_protocol::SceneRequest { owner, scene });
+        }
+    }
+
+    #[test]
+    fn only_real_chests_are_seen_with_their_tier_and_the_newest_appearance() {
+        let mut data = chest_data();
+        // Nothing seen: no key (never `{}`, never empty lists).
+        assert_eq!(chests_of(&data), serde_json::Value::Null);
+        data.note_scene_entered(3);
+        // A search point and an unknown gadget are not chests.
+        assert_eq!(
+            data.note_gadgets(&[sighting(70_360_001, 133_001_005, 5009, 0)]),
+            0
+        );
+        assert_eq!(chests_of(&data), serde_json::Value::Null);
+        assert_eq!(
+            data.note_gadgets(&[
+                sighting(70_211_012, 133_001_005, 5002, 101),
+                sighting(70_211_001, 133_001_005, 5001, 0),
+                sighting(70_360_001, 133_001_005, 5009, 0),
+            ]),
+            2
+        );
+        assert_eq!(
+            chests_of(&data),
+            serde_json::json!({ "seen": [
+                [3, 133_001_005, 5001, 1, 2310.12, 250.5, -760.34, 0, 70_211_001],
+                [3, 133_001_005, 5002, 2, 2310.12, 250.5, -760.34, 101, 70_211_012],
+            ]})
+        );
+        // The same again changes nothing; a newer appearance wins.
+        assert_eq!(
+            data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]),
+            0
+        );
+        let mut moved = sighting(70_211_012, 133_001_005, 5002, 0);
+        moved.position = [1.0, -0.001, 3.456];
+        assert_eq!(data.note_gadgets(&[moved]), 1);
+        assert_eq!(
+            chests_of(&data)["seen"][1],
+            serde_json::json!([3, 133_001_005, 5002, 2, 1.0, 0.0, 3.46, 0, 70_211_012])
+        );
+        // A chest in the opened state is never listed as seen; a seen one
+        // that appears opened is no longer closed: it leaves `seen` (and is
+        // not counted as opened).
+        assert_eq!(
+            data.note_gadgets(&[sighting(70_290_100, 133_001_006, 6001, 102)]),
+            0
+        );
+        assert_eq!(chests_of(&data)["seen"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            data.note_gadgets(&[sighting(70_211_012, 133_001_005, 5002, 102)]),
+            1
+        );
+        assert_eq!(
+            chests_of(&data),
+            serde_json::json!({ "seen": [[3, 133_001_005, 5001, 1, 2310.12, 250.5, -760.34, 0, 70_211_001]] })
+        );
+        // Tracker uploads only: a Genshin Optimizer export has none.
+        let (file, _) = data.export_at(&ExportSettings::default(), NOW_SECS * 1000);
+        assert!(file.gi_chests.is_none());
+        let file: ExportSettings =
+            serde_json::from_str(&serde_json::to_string(&ExportSettings::for_tracker()).unwrap())
+                .unwrap();
+        assert!(!file.chests, "never saved with the settings");
+    }
+
+    #[test]
+    fn an_opening_is_believed_only_for_a_chest_seen_this_login_in_the_current_scene() {
+        let mut data = chest_data();
+        data.note_gadgets(&[
+            sighting(70_211_001, 133_001_005, 5001, 0),
+            sighting(70_211_012, 133_001_005, 5002, 101),
+            sighting(70_290_100, 133_001_009, 2, 0),
+        ]);
+        // No scene entered yet: scene 0, and no opening is believed (its
+        // scene could not be told from the config).
+        assert_eq!(chests_of(&data)["seen"][0][0], 0);
+        assert!(!data.note_chest_opening(opening(133_001_005, 5001, 3)));
+        data.note_scene_entered(3);
+        // Not seen (a search point, a crude chest): ignored.
+        assert!(!data.note_chest_opening(opening(133_001_005, 5009, 3)));
+        assert!(!data.note_chest_opening(opening(133_001_007, 5001, 3)));
+        // Another scene than the one the player is in: ignored.
+        assert!(!data.note_chest_opening(opening(133_001_005, 5001, 5)));
+        data.set_clock(1_796_000_360);
+        assert!(data.note_chest_opening(opening(133_001_005, 5001, 3)));
+        // Opened once is not opened again.
+        assert!(!data.note_chest_opening(opening(133_001_005, 5001, 3)));
+        // A config below the scene number: the learned field tells them
+        // apart.
+        data.note_scene_entered(11);
+        data.set_clock(1_796_000_720);
+        assert!(data.note_chest_opening(opening(133_001_009, 2, 11)));
+        let chests = chests_of(&data);
+        assert_eq!(
+            chests["opened"],
+            serde_json::json!([
+                [
+                    3,
+                    133_001_005,
+                    5001,
+                    1,
+                    2310.12,
+                    250.5,
+                    -760.34,
+                    1_796_000_360u64,
+                    70_211_001
+                ],
+                [
+                    11,
+                    133_001_009,
+                    2,
+                    4,
+                    2310.12,
+                    250.5,
+                    -760.34,
+                    1_796_000_720u64,
+                    70_290_100
+                ],
+            ])
+        );
+        // The same group's seen chest takes the scene the opening named.
+        assert_eq!(
+            chests["seen"],
+            serde_json::json!([[
+                3,
+                133_001_005,
+                5002,
+                2,
+                2310.12,
+                250.5,
+                -760.34,
+                101,
+                70_211_012
+            ]])
+        );
+        // So does one of that group seen later, whatever scene is current.
+        data.note_scene_entered(5);
+        data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5003, 0)]);
+        data.note_gadgets(&[sighting(70_211_001, 133_001_008, 8001, 0)]);
+        let seen: Vec<(u64, u64)> = chests_of(&data)["seen"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|chest| (chest[0].as_u64().unwrap(), chest[2].as_u64().unwrap()))
+            .collect();
+        assert_eq!(
+            seen,
+            [(3, 5002), (3, 5003), (5, 8001)],
+            "by scene, group, config"
+        );
+        // Each chest is in one list at most; a chest that appears closed
+        // again after its opening is seen again, and leaves `opened`.
+        assert_eq!(
+            data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]),
+            1
+        );
+        let chests = chests_of(&data);
+        assert_eq!(chests["opened"].as_array().unwrap().len(), 1);
+        assert!(
+            chests["seen"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|chest| chest[2] == 5001)
+        );
+        // With every chest seen again, `opened` is left out, not `[]`.
+        data.note_gadgets(&[sighting(70_290_100, 133_001_009, 2, 0)]);
+        assert!(chests_of(&data).get("opened").is_none());
+    }
+
+    /// A search point's opening (config 7004 in scene 3) in a group whose
+    /// real chest has config 3: read the other way round it would name that
+    /// chest in scene 7004. It is never believed, before or after the scene
+    /// field is learned.
+    #[test]
+    fn a_search_points_opening_never_opens_a_chest_of_its_group() {
+        let mut data = chest_data();
+        data.note_scene_entered(3);
+        data.note_gadgets(&[sighting(70_211_001, 133_001_005, 3, 0)]);
+        assert!(!data.note_chest_opening(opening(133_001_005, 7004, 3)));
+        assert_eq!(chests_of(&data)["seen"].as_array().unwrap().len(), 1);
+        assert!(chests_of(&data).get("opened").is_none());
+        // Learned from a real chest's opening, then again.
+        data.note_gadgets(&[sighting(70_211_001, 133_001_006, 6001, 0)]);
+        assert!(data.note_chest_opening(opening(133_001_006, 6001, 3)));
+        assert!(!data.note_chest_opening(opening(133_001_005, 7004, 3)));
+        assert_eq!(chests_of(&data)["seen"][0][2], 3);
+    }
+
+    #[test]
+    fn the_scene_field_is_learned_once_from_the_data() {
+        let mut data = chest_data();
+        data.note_scene_entered(3);
+        data.note_gadgets(&[
+            sighting(70_211_001, 133_001_005, 3, 0),
+            sighting(70_211_001, 133_001_005, 5001, 0),
+            sighting(70_211_001, 133_001_005, 5002, 0),
+        ]);
+        // Config and scene the same number: believed, nothing learned.
+        assert!(data.note_chest_opening(opening(133_001_005, 3, 3)));
+        // The fields swapped (the scene at 7, the config at 14): believed
+        // the first time, and the scene field (7) is learned from it.
+        let swapped = |config: u32| teyvatme_protocol::ChestOpening {
+            group: 133_001_005,
+            others: [(7, 3), (14, config)],
+            sent_ms: None,
+        };
+        assert!(data.note_chest_opening(swapped(5001)));
+        // From then on field 14 is never read as the scene.
+        assert!(!data.note_chest_opening(opening(133_001_005, 5002, 3)));
+        assert!(data.note_chest_opening(swapped(5002)));
+        // A new login learns it again.
+        data.reset();
+        data.note_scene_entered(3);
+        data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5002, 0)]);
+        assert!(data.note_chest_opening(opening(133_001_005, 5002, 3)));
+    }
+
+    #[test]
+    fn chests_are_recorded_in_the_players_own_world_only() {
+        let mut data = chest_data();
+        // A fresh login: the player's own world, recorded at once.
+        data.note_scene_entered(3);
+        assert_eq!(
+            data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]),
+            1
+        );
+        ask_world(&mut data, 812_345_678);
+        assert_eq!(
+            data.note_gadgets(&[sighting(70_211_012, 133_001_005, 5002, 0)]),
+            1
+        );
+        // Co-op in another player's world: the same ids are the host's.
+        data.note_scene_entered(3);
+        ask_world(&mut data, 811_111_111);
+        assert_eq!(
+            data.note_gadgets(&[sighting(70_211_001, 133_001_006, 6001, 0)]),
+            0
+        );
+        assert!(!data.note_chest_opening(opening(133_001_005, 5001, 3)));
+        assert_eq!(chests_of(&data)["seen"].as_array().unwrap().len(), 2);
+        assert!(chests_of(&data).get("opened").is_none());
+        // Home again.
+        data.note_scene_entered(3);
+        ask_world(&mut data, 812_345_678);
+        assert!(data.note_chest_opening(opening(133_001_005, 5001, 3)));
+        assert_eq!(chests_of(&data)["opened"].as_array().unwrap().len(), 1);
+    }
+
+    /// Joining a host: the host's scene is entered and its entity-appears
+    /// come before the scene requests that name the host. Everything they
+    /// changed is undone exactly when the requests do.
+    #[test]
+    fn a_hosts_world_seen_before_the_requests_is_undone() {
+        let mut data = chest_data();
+        ask_world(&mut data, 812_345_678);
+        data.note_scene_entered(3);
+        data.note_gadgets(&[
+            sighting(70_211_001, 133_001_005, 5001, 0),
+            sighting(70_211_012, 133_001_005, 5002, 101),
+            sighting(70_211_001, 133_001_007, 7001, 0),
+        ]);
+        assert!(data.note_chest_opening(opening(133_001_005, 5001, 3)));
+        let before = chests_of(&data);
+        // The host's world: the chest opened here is closed there, another
+        // appears, one moves, one is opened by the host.
+        data.note_scene_entered(3);
+        let mut moved = sighting(70_211_012, 133_001_005, 5002, 0);
+        moved.position = [1.0, 2.0, 3.0];
+        assert_eq!(
+            data.note_gadgets(&[
+                sighting(70_211_001, 133_001_005, 5001, 0),
+                sighting(70_211_001, 133_001_006, 6001, 0),
+                moved,
+            ]),
+            3
+        );
+        assert!(data.note_chest_opening(opening(133_001_007, 7001, 3)));
+        assert_ne!(chests_of(&data), before);
+        ask_world(&mut data, 811_111_111);
+        assert_eq!(chests_of(&data), before);
+        // Nothing is recorded while there.
+        assert_eq!(
+            data.note_gadgets(&[sighting(70_211_001, 133_001_008, 8001, 0)]),
+            0
+        );
+        // Home: recorded again, and an earlier scene's changes are not
+        // undone by a later world change.
+        data.note_scene_entered(3);
+        ask_world(&mut data, 812_345_678);
+        data.note_gadgets(&[sighting(70_211_001, 133_001_008, 8001, 0)]);
+        data.note_scene_entered(5);
+        ask_world(&mut data, 811_111_111);
+        assert_eq!(chests_of(&data)["seen"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn chests_are_per_login_and_the_hand_over_carries_them() {
+        let mut data = chest_data();
+        ask_world(&mut data, 812_345_678);
+        data.note_scene_entered(3);
+        data.note_gadgets(&[
+            sighting(70_211_001, 133_001_005, 5001, 0),
+            sighting(70_211_012, 133_001_005, 5002, 0),
+        ]);
+        assert!(data.note_chest_opening(opening(133_001_005, 5001, 3)));
+        let before = chests_of(&data);
+        // The next process picks up the lists, and the current scene.
+        let handover = data.handover();
+        let mut next = chest_data();
+        next.resume(handover.clone());
+        assert_eq!(chests_of(&next), before);
+        next.note_gadgets(&[sighting(70_211_001, 133_001_010, 1, 0)]);
+        assert_eq!(chests_of(&next)["seen"][1][0], 3, "the scene came along");
+        // A hand-over written before the chests existed reads as none.
+        let mut old = serde_json::to_value(&handover).unwrap();
+        old.as_object_mut().unwrap().remove("chests");
+        let old: PlayerHandover = serde_json::from_value(old).unwrap();
+        let mut next = chest_data();
+        next.resume(old);
+        assert_eq!(chests_of(&next), serde_json::Value::Null);
+        // A hand-over that did not know whose world: nothing is recorded
+        // until the scene requests say, then as ever.
+        let mut unknown = chest_data();
+        unknown.resume(chest_data().handover());
+        assert!(!unknown.world_known());
+        assert_eq!(
+            unknown.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]),
+            0
+        );
+        ask_world(&mut unknown, 812_345_678);
+        assert_eq!(
+            unknown.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]),
+            1
+        );
+        // A new login starts both lists empty.
+        data.reset();
+        assert_eq!(chests_of(&data), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn the_lists_keep_their_newest_entries_up_to_the_limits() {
+        let mut data = chest_data();
+        data.note_scene_entered(3);
+        let seen: Vec<_> = (0..chests::MAX_SEEN as u32 + 3)
+            .map(|config| sighting(70_211_001, 133_001_005, config + 1, 0))
+            .collect();
+        data.note_gadgets(&seen);
+        let listed = chests_of(&data)["seen"].as_array().unwrap().clone();
+        assert_eq!(listed.len(), chests::MAX_SEEN);
+        // The three seen first are the ones dropped.
+        assert_eq!(listed[0][2], 4);
+        for config in 4..(chests::MAX_OPENED as u32 + 6) {
+            data.set_clock(1_796_000_000 + u64::from(config));
+            assert!(data.note_chest_opening(opening(133_001_005, config, 3)));
+        }
+        let opened = chests_of(&data)["opened"].as_array().unwrap().clone();
+        assert_eq!(opened.len(), chests::MAX_OPENED);
+        assert_eq!(opened[0][2], 6, "the oldest openings dropped");
+        assert_eq!(opened[0][7], 1_796_000_006u64);
+    }
+
+    #[test]
+    fn without_a_chest_table_there_is_no_gi_chests() {
+        let mut data = PlayerData::new(TestGameData::default().build());
+        share_chests(&mut data, true);
+        data.set_clock(1_796_000_000);
+        data.note_scene_entered(3);
+        assert_eq!(
+            data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]),
+            0
+        );
+        assert!(!data.note_chest_opening(opening(133_001_005, 5001, 3)));
+        assert_eq!(chests_of(&data), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn the_contract_fixture_is_what_the_export_writes_and_reads() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/gi-chests-fixture.json")).unwrap();
+        // Capture's own reader (the upload button's export is parsed back)
+        // takes every case, tuples longer than 8 included.
+        let cases: Vec<&String> = fixture.as_object().unwrap().keys().collect();
+        assert_eq!(cases, ["full", "openedOnly", "switchedOff", "withDrops"]);
+        for case in cases {
+            let good: good::Good = serde_json::from_value(fixture[case].clone()).unwrap();
+            let written = serde_json::to_value(&good).unwrap();
+            let (written, expected) = (&written["gi_chests"], &fixture[case]["gi_chests"]);
+            if expected.is_null() {
+                assert!(written.is_null(), "{case}");
+                assert_eq!(good.gi_off, Some(vec!["gi_chests".to_string()]));
+                continue;
+            }
+            // The upload button's way: parsed back and written as an upload.
+            let uploaded: serde_json::Value =
+                serde_json::from_str(&good.upload_json().unwrap()).unwrap();
+            assert_eq!(&uploaded["gi_chests"], written, "{case}");
+            for list in ["seen", "opened"] {
+                let (written, expected) = (&written[list], &expected[list]);
+                assert_eq!(written.is_null(), expected.is_null(), "{case} {list}");
+                let (written, expected) = (
+                    written.as_array().cloned().unwrap_or_default(),
+                    expected.as_array().cloned().unwrap_or_default(),
+                );
+                assert_eq!(written.len(), expected.len(), "{case} {list}");
+                for (out, inp) in written.iter().zip(&expected) {
+                    let (out, inp) = (out.as_array().unwrap(), inp.as_array().unwrap());
+                    // The first 8 numbers as they were; the gadget id and
+                    // the drops kept (a 9th number of another case is a
+                    // gadget id to this reader too).
+                    assert_eq!(out.len(), inp.len(), "{case} {list}");
+                    for (a, b) in out[..8].iter().zip(inp) {
+                        assert_eq!(a.as_f64(), b.as_f64(), "{case} {list}");
+                    }
+                    assert_eq!(out[8..], inp[8..], "{case} {list}");
+                    // Integers stay integers.
+                    for at in [0, 1, 2, 3, 7] {
+                        assert!(out[at].is_u64(), "{case} {list} {at}");
+                    }
+                }
+            }
+        }
+        // A reader skips an element of an unexpected type and ignores a
+        // malformed drops array as a whole, never the tuple.
+        for (tuple, gadget, drops) in [
+            ("[3, 1, 2, 1, 1.0, 2.0, 3.0, 9, 1.5]", None, None),
+            ("[3, 1, 2, 1, 1.0, 2.0, 3.0, 9, [201, 2]]", None, None),
+            (
+                "[3, 1, 2, 1, 1.0, 2.0, 3.0, 9, 70, [201, 2, 202]]",
+                Some(70),
+                None,
+            ),
+            (
+                "[3, 1, 2, 1, 1.0, 2.0, 3.0, 9, 70, [201, 0]]",
+                Some(70),
+                None,
+            ),
+            (
+                "[3, 1, 2, 1, 1.0, 2.0, 3.0, 9, 70, [201, 2.5]]",
+                Some(70),
+                None,
+            ),
+            ("[3, 1, 2, 1, 1.0, 2.0, 3.0, 9, 70, []]", Some(70), None),
+            (
+                "[3, 1, 2, 1, 1.0, 2.0, 3.0, 9, 70, \"x\", 4]",
+                Some(70),
+                None,
+            ),
+            (
+                "[3, 1, 2, 1, 1.0, 2.0, 3.0, 9, 70, [201, 2], 4]",
+                Some(70),
+                Some(vec![201, 2]),
+            ),
+        ] {
+            let chest: good::GiChest = serde_json::from_str(tuple).unwrap();
+            assert_eq!(
+                (chest.last, chest.gadget, chest.drops),
+                (9, gadget, drops),
+                "{tuple}"
+            );
+        }
+        let many: Vec<u32> = (0..33).flat_map(|n| [100_000 + n, 1]).collect();
+        let chest: good::GiChest =
+            serde_json::from_str(&format!("[3, 1, 2, 1, 1.0, 2.0, 3.0, 9, 70, {many:?}]")).unwrap();
+        assert_eq!(chest.drops, None, "more than 32 pairs");
+        // Fewer than 8 numbers is no chest.
+        assert!(
+            serde_json::from_str::<good::GiChest>("[3, 133001005, 5001, 1, 1.0, 2.0, 3.0]")
+                .is_err()
+        );
+        assert!(serde_json::from_str::<good::GiChests>(r#"{"seen": [[3, 1, 2, 9]]}"#).is_err());
+        // What the export writes has the fixture's shape: an opened chest
+        // with its scene, a seen one in scene 0 before any scene enter.
+        let mut data = chest_data();
+        data.note_gadgets(&[
+            sighting(70_211_012, 133_002_011, 11_003, 101),
+            sighting(70_211_001, 133_001_007, 7004, 0),
+        ]);
+        data.note_scene_entered(3);
+        data.note_chest_opening(opening(133_001_007, 7004, 3));
+        let chests = chests_of(&data);
+        assert_eq!(chests["seen"][0][0], 0);
+        assert_eq!(chests["seen"][0][7], 101);
+        assert_eq!(chests["seen"][0][8], 70_211_012);
+        assert_eq!(chests["opened"][0][0], 3);
+        assert_eq!(chests["opened"][0][7], 1_796_000_000u64);
+        assert_eq!(chests["opened"][0][8], 70_211_001);
+        // Nothing tied to that opening: no drops element, never `[]`.
+        assert_eq!(chests["opened"][0].as_array().unwrap().len(), 9);
+    }
+
+    fn drop(entity: u32, owner: u32, item: u32, count: u32) -> teyvatme_protocol::DropSighting {
+        teyvatme_protocol::DropSighting {
+            entity,
+            owner,
+            item,
+            count,
+        }
+    }
+
+    fn dropped(
+        at_ms: u64,
+        drops: Vec<teyvatme_protocol::DropSighting>,
+    ) -> teyvatme_protocol::EntityAppear {
+        teyvatme_protocol::EntityAppear {
+            gadgets: Vec::new(),
+            drops,
+            sent_ms: Some(at_ms),
+        }
+    }
+
+    fn credit(
+        reason: u32,
+        at_ms: Option<u64>,
+        items: &[(u32, u32)],
+    ) -> teyvatme_protocol::ItemHint {
+        teyvatme_protocol::ItemHint {
+            reason,
+            items: items.to_vec(),
+            sent_ms: at_ms,
+        }
+    }
+
+    fn opening_at(
+        group: u32,
+        config: u32,
+        scene: u32,
+        at_ms: u64,
+    ) -> teyvatme_protocol::ChestOpening {
+        teyvatme_protocol::ChestOpening {
+            sent_ms: Some(at_ms),
+            ..opening(group, config, scene)
+        }
+    }
+
+    /// The chest of config 5001 (entity 67,105,001) seen in scene 3.
+    fn one_chest_seen() -> PlayerData {
+        let mut data = chest_data();
+        data.note_scene_entered(3);
+        data.note_gadgets(&[
+            sighting(70_211_001, 133_001_005, 5001, 0),
+            sighting(70_211_012, 133_001_005, 5002, 0),
+        ]);
+        data
+    }
+
+    const OPENED_MS: u64 = 1_796_000_100_250;
+
+    #[test]
+    fn an_opened_chest_lists_its_ground_drops_and_its_credits() {
+        let mut data = one_chest_seen();
+        // Before the opening notify, in its millisecond: the ground drops
+        // (one shown twice), a drop of another chest, and the credits: two
+        // of the chest reason, one of another reason, one too early.
+        data.note_entity_appear(&dropped(
+            OPENED_MS,
+            vec![
+                drop(68_000_001, 67_105_001, 104_002, 3),
+                drop(68_000_002, 67_105_001, 15_401, 1),
+                drop(68_000_003, 67_105_001, 104_002, 2),
+                drop(68_000_004, 67_105_002, 104_003, 9),
+            ],
+        ));
+        data.note_entity_appear(&dropped(
+            OPENED_MS,
+            vec![drop(68_000_001, 67_105_001, 104_002, 3)],
+        ));
+        data.note_item_hint(&credit(39, Some(OPENED_MS - 1_500), &[(202, 77)]));
+        data.note_item_hint(&credit(39, Some(OPENED_MS - 10), &[(202, 1234), (201, 2)]));
+        data.note_item_hint(&credit(42, Some(OPENED_MS - 10), &[(202, 150)]));
+        data.note_item_hint(&credit(39, Some(OPENED_MS), &[(201, 3)]));
+        assert!(data.note_chest_opening(opening_at(133_001_005, 5001, 3, OPENED_MS)));
+        let opened = &chests_of(&data)["opened"][0];
+        assert_eq!(opened[7], 1_796_000_100u64);
+        assert_eq!(opened[8], 70_211_001);
+        assert_eq!(
+            opened[9],
+            serde_json::json!([201, 5, 202, 1234, 15_401, 1, 104_002, 5])
+        );
+        // Seen chests never carry drops.
+        assert_eq!(chests_of(&data)["seen"][0].as_array().unwrap().len(), 9);
+        // The credits were spent: the other chest's opening a second later
+        // gets its own ground drop only.
+        assert!(data.note_chest_opening(opening_at(133_001_005, 5002, 3, OPENED_MS + 900)));
+        assert_eq!(
+            chests_of(&data)["opened"][1][9],
+            serde_json::json!([104_003, 9])
+        );
+    }
+
+    #[test]
+    fn drops_are_tied_only_as_the_contract_says() {
+        // No send time on the opening's header: ground drops count, credits
+        // do not.
+        let mut data = one_chest_seen();
+        data.note_entity_appear(&dropped(
+            OPENED_MS,
+            vec![drop(68_000_001, 67_105_001, 104_002, 3)],
+        ));
+        data.note_item_hint(&credit(39, Some(OPENED_MS), &[(202, 1234)]));
+        data.set_clock(OPENED_MS / 1000);
+        assert!(data.note_chest_opening(opening(133_001_005, 5001, 3)));
+        assert_eq!(
+            chests_of(&data)["opened"][0][9],
+            serde_json::json!([104_002, 3])
+        );
+        // No running client's version known (and no pinned reason): none.
+        let mut data = PlayerData::new(
+            TestGameData {
+                chests: r#""70211001": 1"#,
+                ..Default::default()
+            }
+            .build(),
+        );
+        share_chests(&mut data, true);
+        data.note_scene_entered(3);
+        data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]);
+        data.note_entity_appear(&dropped(
+            OPENED_MS,
+            vec![drop(68_000_001, 67_105_001, 104_002, 3)],
+        ));
+        data.note_item_hint(&credit(39, Some(OPENED_MS), &[(202, 1234)]));
+        assert!(data.note_chest_opening(opening_at(133_001_005, 5001, 3, OPENED_MS)));
+        assert_eq!(
+            chests_of(&data)["opened"][0][9],
+            serde_json::json!([104_002, 3])
+        );
+        // Ground drops older than 5 s, or from before a scene enter, are
+        // not this opening's; nothing tied leaves the element out.
+        let mut data = one_chest_seen();
+        data.note_entity_appear(&dropped(
+            OPENED_MS - 6_000,
+            vec![drop(68_000_001, 67_105_001, 104_002, 3)],
+        ));
+        assert!(data.note_chest_opening(opening_at(133_001_005, 5001, 3, OPENED_MS)));
+        assert_eq!(chests_of(&data)["opened"][0].as_array().unwrap().len(), 9);
+        let mut data = one_chest_seen();
+        data.note_entity_appear(&dropped(
+            OPENED_MS,
+            vec![drop(68_000_001, 67_105_001, 104_002, 3)],
+        ));
+        data.note_scene_entered(3);
+        data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]);
+        assert!(data.note_chest_opening(opening_at(133_001_005, 5001, 3, OPENED_MS)));
+        assert_eq!(chests_of(&data)["opened"][0].as_array().unwrap().len(), 9);
+        // At most 32 pairs, by item id; at most 32 items held per owner.
+        let mut data = one_chest_seen();
+        let many: Vec<_> = (0..40)
+            .map(|n| drop(68_000_100 + n, 67_105_001, 100_000 + n, 1))
+            .collect();
+        data.note_entity_appear(&dropped(OPENED_MS, many));
+        let credits: Vec<(u32, u32)> = (0..40).map(|n| (200_000 + n, 2)).collect();
+        data.note_item_hint(&credit(39, Some(OPENED_MS), &credits));
+        assert!(data.note_chest_opening(opening_at(133_001_005, 5001, 3, OPENED_MS)));
+        let pairs = chests_of(&data)["opened"][0][9].as_array().unwrap().clone();
+        assert_eq!(pairs.len(), 64);
+        assert_eq!(pairs[0], 100_000);
+        assert_eq!(pairs[62], 100_031);
+        // Nothing is held while the switch is off, nor in another world.
+        let mut data = one_chest_seen();
+        share_chests(&mut data, false);
+        data.note_entity_appear(&dropped(
+            OPENED_MS,
+            vec![drop(68_000_001, 67_105_001, 104_002, 3)],
+        ));
+        data.note_item_hint(&credit(39, Some(OPENED_MS), &[(202, 1234)]));
+        share_chests(&mut data, true);
+        data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]);
+        assert!(data.note_chest_opening(opening_at(133_001_005, 5001, 3, OPENED_MS)));
+        assert_eq!(chests_of(&data)["opened"][0].as_array().unwrap().len(), 9);
+    }
+
+    /// One chest seen, a ground drop and a reason-39 credit in the opening's
+    /// millisecond, opened: what its drops element says.
+    fn opened_drops(data: &mut PlayerData) -> serde_json::Value {
+        data.note_entity_appear(&dropped(
+            OPENED_MS,
+            vec![drop(68_000_001, 67_105_001, 104_002, 3)],
+        ));
+        data.note_item_hint(&credit(39, Some(OPENED_MS), &[(202, 1234)]));
+        assert!(data.note_chest_opening(opening_at(133_001_005, 5001, 3, OPENED_MS)));
+        chests_of(data)["opened"][0][9].clone()
+    }
+
+    #[test]
+    fn the_credit_reason_follows_the_running_client_not_the_pinned_data() {
+        let tied = serde_json::json!([202, 1234, 104_002, 3]);
+        let ground_only = serde_json::json!([104_002, 3]);
+        // A running 7.2 client: the credits are tied.
+        let mut data = one_chest_seen();
+        assert_eq!(data.chest_credit_reason(), Some(39));
+        assert_eq!(opened_drops(&mut data), tied);
+        // The client's version unknown, though the pinned data (7.2) has a
+        // reason: no credits, the ground drops still.
+        let mut data = one_chest_seen();
+        data.client_version = None;
+        assert_eq!(data.chest_credit_reason(), None);
+        assert_eq!(opened_drops(&mut data), ground_only);
+        // A client with no pinned reason (the next version before a Capture
+        // release): none either.
+        let mut data = one_chest_seen();
+        data.note_client_version("OSRELWin7.3.0_R11111111_S22222222_D33333333");
+        assert_eq!(data.chest_credit_reason(), None);
+        assert_eq!(opened_drops(&mut data), ground_only);
+        // Something that names no version: none.
+        data.note_client_version("not a version");
+        assert_eq!(data.chest_credit_reason(), None);
+        // The token request's claim reaches the data through the decode
+        // helper, and a login's reset keeps it (the request comes first).
+        let mut data = one_chest_seen();
+        data.client_version = None;
+        crate::decode::note_client_version(
+            &mut data,
+            &[(
+                1,
+                teyvatme_protocol::CommandMatch::ClientVersion(CLIENT_7_2.to_owned()),
+            )],
+        );
+        data.reset();
+        assert_eq!(data.chest_credit_reason(), Some(39));
+    }
+
+    #[test]
+    fn the_hand_over_carries_the_running_clients_version() {
+        // Carried: the next process ties credits at once.
+        let data = one_chest_seen();
+        let mut next = PlayerData::new(AnimeGameData::new());
+        next.resume(data.handover());
+        assert_eq!(next.chest_credit_reason(), Some(39));
+        // From a build that did not carry it: none until the next login's
+        // token request names it.
+        let mut old = serde_json::to_value(data.handover()).unwrap();
+        old.as_object_mut().unwrap().remove("client_version");
+        let mut next = one_chest_seen();
+        next.resume(serde_json::from_value(old).unwrap());
+        assert_eq!(next.chest_credit_reason(), None);
+        next.note_client_version(CLIENT_7_2);
+        assert_eq!(next.chest_credit_reason(), Some(39));
+    }
+
+    #[test]
+    fn the_hand_over_keeps_the_gadget_and_the_drops() {
+        let mut data = one_chest_seen();
+        data.note_entity_appear(&dropped(
+            OPENED_MS,
+            vec![drop(68_000_001, 67_105_001, 104_002, 3)],
+        ));
+        assert!(data.note_chest_opening(opening_at(133_001_005, 5001, 3, OPENED_MS)));
+        let before = chests_of(&data);
+        let mut next = chest_data();
+        next.resume(data.handover());
+        assert_eq!(chests_of(&next), before);
+        assert_eq!(before["opened"][0][9], serde_json::json!([104_002, 3]));
+        assert_eq!(before["seen"][0][8], 70_211_012);
+        // A seen chest handed over by a build that did not keep its entity
+        // and gadget: read, with no gadget element.
+        let mut old = serde_json::to_value(data.handover()).unwrap();
+        let seen = &mut old["chests"]["seen"][0][1];
+        seen.as_object_mut().unwrap().remove("entity");
+        seen.as_object_mut().unwrap().remove("gadget");
+        let mut next = chest_data();
+        next.resume(serde_json::from_value(old).unwrap());
+        assert_eq!(chests_of(&next)["seen"][0].as_array().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn chests_reach_the_upload_only_while_shared() {
+        use crate::sharing::Part;
+        let mut data = chest_data();
+        data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]);
+        let (good, _, keyed) = data.live_export(NOW_SECS * 1000);
+        assert!(good.gi_chests.is_some());
+        assert_eq!(good.gi_off, Some(Vec::new()));
+        // No batch path, no fingerprint: it rides on snapshots alone.
+        assert!(
+            keyed
+                .entries
+                .keys()
+                .all(|path| path.first().is_none_or(|root| root != "gi_chests"))
+        );
+        assert!(!keyed.unbatched.0.contains_key("gi_chests"));
+        // Switched off: the key is left out, gi_off names it, and what was
+        // held is forgotten.
+        share_chests(&mut data, false);
+        let (good, _, _) = data.live_export(NOW_SECS * 1000);
+        assert!(good.gi_chests.is_none());
+        assert!(
+            good.gi_off
+                .as_ref()
+                .unwrap()
+                .contains(&Part::Chests.name().to_string())
+        );
+        share_chests(&mut data, true);
+        assert_eq!(chests_of(&data), serde_json::Value::Null);
+    }
+
+    /// With the switch off nothing happens at all: nothing recorded, no
+    /// change for live sync, so a login with nothing else open sends nothing
+    /// at its end. Switched on mid-session, recording starts from then.
+    #[test]
+    fn nothing_happens_while_the_chests_switch_is_off() {
+        use crate::live::{Action, ImportAnswer, LiveSync, Reason};
+        let mut data = chest_data();
+        share_chests(&mut data, false);
+        let mut live = LiveSync::new();
+        live.note_full_send();
+        let (_, _, keyed) = data.live_export(NOW_SECS * 1000);
+        let ticket = live.snapshot_started(Reason::Login, keyed);
+        live.snapshot_answered(
+            ticket,
+            Some(ImportAnswer {
+                base: Some("k1".into()),
+                watching: false,
+            }),
+            0,
+        );
+        let classified = crate::decode::classify_commands(&chest_commands());
+        let applied = crate::decode::apply_commands(&mut data, classified);
+        assert!(!applied.chests && !applied.any());
+        if applied.chests {
+            live.note_chests_change();
+        }
+        assert_eq!(chests_of(&data), serde_json::Value::Null);
+        live.note_connection_ended();
+        assert_eq!(live.next_tick_ms(true, 1), None);
+        assert_eq!(live.tick(true, true, 1, || None), Action::Nothing);
+        // Switched on: nothing was held; the same messages are recorded
+        // from then.
+        share_chests(&mut data, true);
+        assert_eq!(chests_of(&data), serde_json::Value::Null);
+        let classified = crate::decode::classify_commands(&chest_commands());
+        let applied = crate::decode::apply_commands(&mut data, classified);
+        assert!(applied.chests);
+        assert_eq!(chests_of(&data)["opened"].as_array().unwrap().len(), 1);
+    }
+
+    /// A scene enter (scene 3), an entity-appear with one chest, a ground
+    /// drop and a credit of its opening, and the opening (header `sent_ms`
+    /// when given), as the game sends them; made-up values.
+    fn chest_commands_at(sent_ms: Option<u64>) -> Vec<teyvatme_protocol::GameCommand> {
+        use teyvatme_protocol::GameCommand;
+        fn varint(out: &mut Vec<u8>, mut value: u64) {
+            loop {
+                let byte = (value & 0x7f) as u8;
+                value >>= 7;
+                if value == 0 {
+                    out.push(byte);
+                    return;
+                }
+                out.push(byte | 0x80);
+            }
+        }
+        fn number(out: &mut Vec<u8>, field: u64, value: u64) {
+            varint(out, field << 3);
+            varint(out, value);
+        }
+        fn bytes(out: &mut Vec<u8>, field: u64, body: &[u8]) {
+            varint(out, (field << 3) | 2);
+            varint(out, body.len() as u64);
+            out.extend_from_slice(body);
+        }
+        let mut header = Vec::new();
+        number(&mut header, 1, 7);
+        if let Some(ms) = sent_ms {
+            number(&mut header, 6, ms);
+        }
+        let command = |id: u16, data: Vec<u8>| GameCommand {
+            command_id: id,
+            header_len: header.len() as u16,
+            data_len: data.len() as u32,
+            proto_header: header.clone(),
+            proto_data: data,
+            sent: false,
+        };
+        let mut enter = Vec::new();
+        number(&mut enter, 1, 9715);
+        bytes(&mut enter, 293, b"3-812345678-1796000000-41");
+        let mut vector = Vec::new();
+        for (field, value) in [(1u64, 10.5f32), (2, 20.0), (3, -30.25)] {
+            varint(&mut vector, (field << 3) | 5);
+            vector.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+        let mut motion = Vec::new();
+        bytes(&mut motion, 1, &vector);
+        let mut details = Vec::new();
+        number(&mut details, 1, 70_211_001);
+        number(&mut details, 2, 133_001_005);
+        number(&mut details, 3, 5001);
+        let mut entity = Vec::new();
+        number(&mut entity, 1, 4);
+        number(&mut entity, 2, 67_109_000);
+        bytes(&mut entity, 4, &motion);
+        bytes(&mut entity, 13, &details);
+        let mut appear = Vec::new();
+        bytes(&mut appear, 2, &entity);
+        number(&mut appear, 9, 1);
+        let mut material = Vec::new();
+        number(&mut material, 1, 3);
+        let mut item = Vec::new();
+        number(&mut item, 1, 104_002);
+        bytes(&mut item, 5, &material);
+        let mut trifle = Vec::new();
+        bytes(&mut trifle, 1, &item);
+        let mut details = Vec::new();
+        number(&mut details, 1, 70_600_041);
+        number(&mut details, 4, 67_109_000);
+        number(&mut details, 5, 5);
+        bytes(&mut details, 67, &trifle);
+        let mut entity = Vec::new();
+        number(&mut entity, 1, 4);
+        number(&mut entity, 2, 67_110_001);
+        bytes(&mut entity, 4, &motion);
+        bytes(&mut entity, 13, &details);
+        let mut ground = Vec::new();
+        bytes(&mut ground, 2, &entity);
+        number(&mut ground, 9, 12);
+        let mut entry = Vec::new();
+        number(&mut entry, 1, 202);
+        number(&mut entry, 2, 1234);
+        let mut credit = Vec::new();
+        number(&mut credit, 5, 39);
+        bytes(&mut credit, 9, &entry);
+        let mut open = Vec::new();
+        number(&mut open, 1, 133_001_005);
+        number(&mut open, 7, 5001);
+        number(&mut open, 14, 3);
+        vec![
+            command(27_748, enter),
+            command(4469, appear),
+            command(4469, ground),
+            command(5662, credit),
+            command(22_094, open),
+        ]
+    }
+
+    fn chest_commands() -> Vec<teyvatme_protocol::GameCommand> {
+        chest_commands_at(None)
+    }
+
+    #[test]
+    fn chest_messages_are_read_beside_the_rest_and_start_nothing() {
+        let commands = chest_commands_at(Some(1_796_000_099_999));
+        let classified = crate::decode::classify_commands(&commands[..2]);
+        assert!(
+            classified.iter().any(|(_, found)| matches!(
+                found,
+                teyvatme_protocol::CommandMatch::SceneEntered(3)
+            ))
+        );
+        assert_eq!(crate::decode::changes_in(&classified), 0);
+        let mut data = chest_data();
+        let applied = crate::decode::apply_commands(&mut data, classified);
+        assert!(applied.chests);
+        assert!(!applied.any(), "no class stamped, nothing for live sync");
+        assert_eq!(
+            chests_of(&data)["seen"],
+            serde_json::json!([[3, 133_001_005, 5001, 1, 10.5, 20.0, -30.25, 0, 70_211_001]])
+        );
+        // The opening's time is its header's send time, not the clock; it
+        // lists the ground drop and the credit.
+        data.set_clock(1_796_000_500);
+        let classified = crate::decode::classify_commands(&commands[2..]);
+        assert_eq!(crate::decode::changes_in(&classified), 0);
+        let applied = crate::decode::apply_commands(&mut data, classified);
+        assert!(applied.chests && !applied.any());
+        let opened = &chests_of(&data)["opened"][0];
+        assert_eq!(opened[7], 1_796_000_099u64);
+        assert_eq!(opened[9], serde_json::json!([202, 1234, 104_002, 3]));
+        // Without one: the packet's capture time (the clock the caller set
+        // from it), and no credit tied.
+        let commands = chest_commands_at(None);
+        let mut data = chest_data();
+        crate::decode::apply_commands(&mut data, crate::decode::classify_commands(&commands[..2]));
+        data.set_clock(1_796_000_123);
+        crate::decode::apply_commands(&mut data, crate::decode::classify_commands(&commands[2..]));
+        let opened = &chests_of(&data)["opened"][0];
+        assert_eq!(opened[7], 1_796_000_123u64);
+        assert_eq!(opened[9], serde_json::json!([104_002, 3]));
+    }
+
+    #[test]
+    fn chest_messages_inside_a_union_are_read_too() {
+        use teyvatme_protocol::{CommandMatch, GameCommand};
+        fn varint(out: &mut Vec<u8>, mut value: u64) {
+            loop {
+                let byte = (value & 0x7f) as u8;
+                value >>= 7;
+                if value == 0 {
+                    out.push(byte);
+                    return;
+                }
+                out.push(byte | 0x80);
+            }
+        }
+        fn bytes(out: &mut Vec<u8>, field: u64, body: &[u8]) {
+            varint(out, (field << 3) | 2);
+            varint(out, body.len() as u64);
+            out.extend_from_slice(body);
+        }
+        let commands = chest_commands_at(Some(1_796_000_099_999));
+        let [enter, appear, ground, _credit, open] = &commands[..] else {
+            panic!("five chest commands");
+        };
+        // One entity-appear holding the chest and the drop it owns: the
+        // chest's list entry (its appear type left off) before the drop's
+        // message (its entry and the dropped things' appear type).
+        let chest_entry = appear
+            .proto_data
+            .strip_suffix(&[9 << 3, 1])
+            .expect("the appear type closes the chest's message");
+        let both = [chest_entry, &ground.proto_data[..]].concat();
+        // The union (7.1's layout: entries on field 8, an id on 13 and a
+        // body on 6), sent with a header of its own; its commands have none.
+        let mut union = Vec::new();
+        for (id, body) in [(4469u64, &both), (22_094, &open.proto_data)] {
+            let mut entry = Vec::new();
+            varint(&mut entry, 13 << 3);
+            varint(&mut entry, id);
+            bytes(&mut entry, 6, body);
+            bytes(&mut union, 8, &entry);
+        }
+        let union = GameCommand {
+            command_id: 2246,
+            data_len: union.len() as u32,
+            proto_data: union,
+            ..enter.clone()
+        };
+        let classified = crate::decode::classify_commands(&[enter.clone(), union]);
+        let ids: Vec<u16> = classified
+            .iter()
+            .filter(|(_, found)| {
+                matches!(
+                    found,
+                    CommandMatch::Gadgets(_) | CommandMatch::ChestOpening(_)
+                )
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(ids, [4469, 22_094], "each read under its own id");
+        assert_eq!(crate::decode::changes_in(&classified), 0);
+        let mut data = chest_data();
+        let applied = crate::decode::apply_commands(&mut data, classified);
+        assert!(applied.chests && !applied.any());
+        assert!(chests_of(&data).get("seen").is_none());
+        // Opened at the union's send time, with the drop.
+        let opened = &chests_of(&data)["opened"][0];
+        assert_eq!(opened[2], 5001);
+        assert_eq!(opened[7], 1_796_000_099u64);
+        assert_eq!(opened[8], 70_211_001);
+        assert_eq!(opened[9], serde_json::json!([104_002, 3]));
     }
 }

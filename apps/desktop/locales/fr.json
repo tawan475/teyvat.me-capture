@@ -69,6 +69,8 @@
   "Check the log first: at Verbose trace it holds your account's game data": "Vérifiez d'abord le journal : en Trace détaillée, il contient les données de jeu de votre compte",
   "Checking for updates": "Recherche de mises à jour",
   "Checking game data": "Vérification des données du jeu",
+  "Chests": "Coffres",
+  "Chests seen and opened, where, and what they gave. Uploads only, never in saved files": "Coffres vus et ouverts, leur emplacement et ce qu'ils ont donné. Envois uniquement, jamais dans les fichiers enregistrés",
   "China": "Chine",
   "Choose": "Choisir",
   "Choose a folder": "Choisissez un dossier",

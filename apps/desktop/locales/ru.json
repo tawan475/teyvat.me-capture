@@ -69,6 +69,8 @@
   "Check the log first: at Verbose trace it holds your account's game data": "Сначала проверьте лог: на уровне Verbose trace в нём есть игровые данные вашего аккаунта",
   "Checking for updates": "Проверка обновлений",
   "Checking game data": "Проверка данных игры",
+  "Chests": "Сундуки",
+  "Chests seen and opened, where, and what they gave. Uploads only, never in saved files": "Увиденные и открытые сундуки, где они и что из них выпало. Только при выгрузке, не в сохранённых файлах",
   "China": "Китай",
   "Choose": "Выбрать",
   "Choose a folder": "Выберите папку",

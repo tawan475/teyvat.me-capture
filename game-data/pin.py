@@ -25,6 +25,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -84,7 +85,24 @@ EXCEL = [
     # The acts and extra bouts of each Theater difficulty: the fight rules of its pools.
     "RoleCombatFightRuleExcelConfigData",
     "LeyLineChallengeExcelConfigData",
+    # The real tiered chests (gi_chests): the gadget ids whose name is a chest's. Cut down to the chest rows
+    # (TRIMMED), whole rows; its text is not kept (no text hash of it is read).
+    "GadgetExcelConfigData",
 ]
+GADGET_CHEST = re.compile(r"^SceneObj_(Ticket_|Essence)?Chest_")
+# Tables pinned cut down to the rows the crate reads: name → which rows to keep. The crate's own test
+# (`chest_tier`) decides which of the kept rows are real chests; this only drops the ones that cannot be.
+TRIMMED = {
+    "GadgetExcelConfigData": lambda row: isinstance(row.get("jsonName"), str)
+    and GADGET_CHEST.match(row["jsonName"]) is not None,
+}
+# Tables whose numbers are not text hashes the crate reads (the TextMap keeps none for them).
+NO_TEXT = {"GadgetExcelConfigData"}
+# Tables a data set may lack: genshin-game-data's client data releases do not carry GadgetExcelConfigData
+# yet (the chests' file was pinned by hand). Missing, or with no row left after TRIMMED (names obfuscated),
+# the previously pinned file is kept, with a warning: a data pin is never blocked by it and the chests
+# never silently go empty.
+OPTIONAL = {"GadgetExcelConfigData"}
 TEXT_MAP = "TextMap/TextMap_MediumEN.json"
 WORLD_AREAS = "ExcelBinOutput/WorldAreaConfigData.json"
 POINTS = "BinOutput/Scene/Point/scene{}_point.json"
@@ -133,18 +151,43 @@ def gz(data):
     return gzip.compress(data, compresslevel=9, mtime=0)
 
 
-def select(root):
-    """{path: bytes} to pin from a data set folder."""
+def previous(path, target):
+    """The pinned bytes of `path` in `target`, or None."""
+    file = target / f"{path}.gz"
+    return gzip.decompress(file.read_bytes()) if file.exists() else None
+
+
+def select(root, target=HERE):
+    """{path: bytes} to pin from a data set folder (`target`: the pinned folder, for OPTIONAL tables)."""
     out = {}
     for name in EXCEL:
         path = f"ExcelBinOutput/{name}.json"
         file = root / path
         if not file.exists():
-            raise SystemExit(f"{file} is missing: the data set lacks a table the crate reads")
-        out[path] = file.read_bytes()
+            if name not in OPTIONAL:
+                raise SystemExit(f"{file} is missing: the data set lacks a table the crate reads")
+            kept = previous(path, target)
+            print(f"warning: the data set has no {path}; " + ("the pinned one is kept" if kept else "none is pinned"),
+                  file=sys.stderr)
+            if kept is not None:
+                out[path] = kept
+            continue
+        data = file.read_bytes()
+        if name in TRIMMED:
+            kept = [row for row in json.loads(data) if isinstance(row, dict) and TRIMMED[name](row)]
+            if not kept and name in OPTIONAL:
+                old = previous(path, target)
+                print(f"warning: {path} has no usable row (names obfuscated?); "
+                      + ("the pinned one is kept" if old else "none is pinned"), file=sys.stderr)
+                if old is not None:
+                    out[path] = old
+                continue
+            data = (json.dumps(kept, ensure_ascii=False, indent=2) + "\n").encode()
+        out[path] = data
     hashes = set()
     for path, data in out.items():
-        numbers(json.loads(data), hashes)
+        if path[len("ExcelBinOutput/") : -len(".json")] not in NO_TEXT:
+            numbers(json.loads(data), hashes)
     text = json.loads((root / TEXT_MAP).read_bytes())
     kept = {k: v for k, v in text.items() if k.isdigit() and int(k) in hashes}
     out[TEXT_MAP] = (json.dumps(kept, ensure_ascii=False, indent=2) + "\n").encode()

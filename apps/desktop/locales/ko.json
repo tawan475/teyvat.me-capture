@@ -69,6 +69,8 @@
   "Check the log first: at Verbose trace it holds your account's game data": "먼저 로그를 확인하세요: 상세 (trace)에서는 계정의 게임 데이터가 담깁니다",
   "Checking for updates": "업데이트 확인 중",
   "Checking game data": "게임 데이터 확인 중",
+  "Chests": "보물상자",
+  "Chests seen and opened, where, and what they gave. Uploads only, never in saved files": "발견하고 연 보물상자, 그 위치와 보상. 업로드에만 포함되며 저장 파일에는 없음",
   "China": "중국",
   "Choose": "선택",
   "Choose a folder": "폴더 선택",

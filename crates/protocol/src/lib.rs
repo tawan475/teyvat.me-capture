@@ -77,6 +77,11 @@ pub use crate::anecdotes::{
     AnecdoteReward, AnecdoteWish, MAX_ANECDOTE_FINISH_COUNT, MAX_ANECDOTE_STATE, MAX_ANECDOTES,
     matches_anecdote_get_data_rsp,
 };
+pub use crate::chests::{
+    ChestOpening, DropSighting, EntityAppear, GROUP_IDS, GadgetSighting, ItemHint, SCENE_IDS,
+    header_sent_ms, matches_chest_opening, matches_enter_scene, matches_entity_appear,
+    matches_item_hint,
+};
 pub use crate::collections::{
     AranaraState, ArchiveTab, AvatarWardrobe, BossList, DefeatCount, EndingState, EventInfo,
     EventWatcher, GLIDER_IDS, Handbook, HandbookProgress, HandbookState, HandbookTarget,
@@ -198,6 +203,7 @@ pub(crate) fn learned_test_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 mod anecdotes;
+mod chests;
 mod collections;
 mod connection;
 mod crypto;
@@ -2060,6 +2066,23 @@ pub enum CommandMatch {
     /// candidate, whose figures the caller labels against the layouts it
     /// knows.
     AbyssRecords(Vec<AbyssRecord>),
+    /// The gadgets and drops an entity-appear named (see
+    /// [`matches_entity_appear`]): candidates, of which the caller keeps the
+    /// real chests and their drops. Never produced
+    /// by [`classify_command`]; `decode::classify_commands` reads it beside
+    /// whatever else the message is.
+    Gadgets(EntityAppear),
+    /// An item hint (see [`matches_item_hint`]): the items the server
+    /// credited and why; the caller keeps the ones a chest's opening gave.
+    /// Never produced by [`classify_command`].
+    ItemHint(ItemHint),
+    /// A chest opening notify candidate (see [`matches_chest_opening`]),
+    /// believed only for a chest seen this login. Never produced by
+    /// [`classify_command`].
+    ChestOpening(ChestOpening),
+    /// The scene the player entered (see [`matches_enter_scene`]). Never
+    /// produced by [`classify_command`].
+    SceneEntered(u32),
 }
 
 impl CommandMatch {
@@ -2122,6 +2145,10 @@ impl CommandMatch {
             Self::Theater(_) => "theater",
             Self::StygianRecords(_) => "stygian records",
             Self::AbyssRecords(_) => "abyss records",
+            Self::Gadgets(_) => "gadgets",
+            Self::ChestOpening(_) => "chest opening",
+            Self::ItemHint(_) => "item hint",
+            Self::SceneEntered(_) => "scene entered",
         }
     }
 
@@ -2216,6 +2243,12 @@ pub fn classify_union(game_command: &GameCommand) -> Vec<(u16, CommandMatch)> {
     let Some(commands) = union_commands(game_command) else {
         return Vec::new();
     };
+    classify_union_commands(&commands)
+}
+
+/// [`classify_union`] over the commands [`union_commands`] already took out
+/// of a union, for a caller that reads them for something else too.
+pub fn classify_union_commands(commands: &[GameCommand]) -> Vec<(u16, CommandMatch)> {
     commands
         .iter()
         .filter_map(|inner| {

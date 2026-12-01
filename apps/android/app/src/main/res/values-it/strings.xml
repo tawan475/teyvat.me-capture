@@ -299,6 +299,8 @@
     <string name="share_part_events_line">Eventi in corso all\'accesso e relativi progressi</string>
     <string name="share_part_miliastra">Miliastra Mirabilia</string>
     <string name="share_part_miliastra_line">Completi posseduti</string>
+    <string name="share_part_chests">Bauli</string>
+    <string name="share_part_chests_line">Bauli visti e aperti, dove si trovano e cosa hanno dato. Solo caricamenti, mai nei file salvati</string>
     <string name="update_mode_label">Quando esce una nuova versione</string>
     <string name="update_mode_install">Si installa da sola</string>
     <string name="update_mode_install_line">La scarica e la verifica; tocca «Installa ora»</string>

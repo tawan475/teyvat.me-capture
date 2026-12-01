@@ -64,7 +64,7 @@ fn lookup_const_value<T: FromStr>(
     res
 }
 
-const DATABASE_VERSION: u32 = 14;
+const DATABASE_VERSION: u32 = 17;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Database {
@@ -100,6 +100,11 @@ struct Database {
     /// The endgame seasons the progress messages are read against.
     #[serde(default)]
     endgame: Endgame,
+    /// The real tiered chests (`gi_chests`): gadget id → tier 1-5, from the
+    /// gadget table's names ([`chest_tier`]). Empty when the names could not
+    /// be read.
+    #[serde(default)]
+    chests: BTreeMap<u32, u8>,
 }
 
 impl Database {
@@ -124,6 +129,7 @@ impl Database {
             id_tables: IdTables::default(),
             exploration: Exploration::default(),
             endgame: Endgame::default(),
+            chests: BTreeMap::new(),
         }
     }
 
@@ -141,6 +147,53 @@ impl Database {
         }
         Ok(db)
     }
+}
+
+/// A real tiered chest's tier (1-5) from its gadget's name
+/// (`GadgetExcelConfigData.jsonName`), or `None` for any other gadget: the
+/// names `^SceneObj_(Ticket_|Essence)?Chest_(Default|Locked|Bramble|Frozen|Rock|DefaultFollowMove)_Lv(\d)`
+/// (the `gi_chests` contract's allow-list: Common to Luxurious, and Lv5).
+pub fn chest_tier(name: &str) -> Option<u8> {
+    const KINDS: [&str; 6] = [
+        "Default",
+        "Locked",
+        "Bramble",
+        "Frozen",
+        "Rock",
+        "DefaultFollowMove",
+    ];
+    let rest = name.strip_prefix("SceneObj_")?;
+    let rest = rest
+        .strip_prefix("Ticket_")
+        .or_else(|| rest.strip_prefix("Essence"))
+        .unwrap_or(rest);
+    let rest = rest.strip_prefix("Chest_")?;
+    let digit = KINDS
+        .iter()
+        .find_map(|kind| rest.strip_prefix(kind)?.strip_prefix("_Lv"))?
+        .bytes()
+        .next()?;
+    let tier = digit.checked_sub(b'0')?;
+    (1..=5).contains(&tier).then_some(tier)
+}
+
+/// The item hint (`ItemAddHintNotify`) reason that means "opened a chest"
+/// (`ActionReason` OpenChest), per game version: the direct credits of a
+/// chest's opening (Mora, Primogems, sigils) are the hints of this reason.
+/// Read off the 7.2 packet logs (every hint around the 17 chest openings);
+/// a version not listed ties no credits (never guessed) until it is read
+/// the same way.
+const CHEST_CREDIT_REASONS: [(&str, u32); 1] = [("7.2", 39)];
+
+/// [`CHEST_CREDIT_REASONS`]' reason for a game version ("7.2.0" reads as
+/// "7.2"), or `None`.
+pub fn chest_credit_reason(game_version: &str) -> Option<u32> {
+    let mut parts = game_version.split('.');
+    let (major, minor) = (parts.next()?, parts.next()?);
+    CHEST_CREDIT_REASONS
+        .iter()
+        .find(|(version, _)| *version == format!("{major}.{minor}"))
+        .map(|(_, reason)| *reason)
 }
 
 /// The affix groups of artifact substat rolls, one per rarity (1★ to 5★):
@@ -367,6 +420,12 @@ impl AnimeGameData {
         Ok(&self.db()?.endgame)
     }
 
+    /// The real tiered chests: gadget id → tier 1-5 ([`chest_tier`]). Empty
+    /// when the gadget table's names could not be read.
+    pub fn chests(&self) -> Result<&BTreeMap<u32, u8>> {
+        Ok(&self.db()?.chests)
+    }
+
     pub fn has_data(&self) -> bool {
         self.db.is_some()
     }
@@ -461,6 +520,9 @@ impl AnimeGameData {
         tracing::info!("Downloading endgame schedules");
         db.endgame = Self::fetch_endgame(source, &latest_git_hash).await;
 
+        tracing::info!("Downloading chests");
+        db.chests = Self::fetch_chests(source, &latest_git_hash).await;
+
         self.db = Some(db);
         self.roll_tiers = OnceLock::new();
 
@@ -478,6 +540,39 @@ impl AnimeGameData {
         serde_json::to_writer_pretty(writer, &self.db)?;
 
         Ok(())
+    }
+
+    /// The real tiered chests: the gadget ids [`chest_tier`] names, with
+    /// their tier. A table that cannot be read, or whose names do not read
+    /// (obfuscated), leaves it empty, with one warning: `gi_chests` is then
+    /// never exported, never guessed.
+    async fn fetch_chests<Source: GameDataSource>(
+        source: &Source,
+        git_ref: &str,
+    ) -> BTreeMap<u32, u8> {
+        let path = "ExcelBinOutput/GadgetExcelConfigData.json";
+        let rows = match source
+            .get_json_file::<Vec<serde_json::Value>>(git_ref, path)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!("could not read {path}; no chests are known: {e}");
+                return BTreeMap::new();
+            }
+        };
+        let chests: BTreeMap<u32, u8> = rows
+            .iter()
+            .filter_map(|row| {
+                let id = u32::try_from(row.get("id")?.as_u64()?).ok()?;
+                let tier = chest_tier(row.get("jsonName")?.as_str()?)?;
+                Some((id, tier))
+            })
+            .collect();
+        if chests.is_empty() {
+            tracing::warn!("{path} names no chest; gi_chests is left out");
+        }
+        chests
     }
 
     /// The endgame seasons. A table that cannot be read leaves its part
@@ -1167,6 +1262,9 @@ mod tests {
                 "ExcelBinOutput/LeyLineChallengeExcelConfigData.json" => {
                     include_str!("test_data/ExcelBinOutput/LeyLineChallengeExcelConfigData.json")
                 }
+                "ExcelBinOutput/GadgetExcelConfigData.json" => {
+                    include_str!("test_data/ExcelBinOutput/GadgetExcelConfigData.json")
+                }
                 "TextMap/TextMap_MediumEN.json" => {
                     include_str!("test_data/TextMap/TextMap_MediumEN.json")
                 }
@@ -1536,6 +1634,72 @@ mod tests {
         assert_eq!(tables.tribal_chapters, BTreeSet::from([1, 18]));
         // Only the namecard rows of the material table.
         assert_eq!(tables.namecards, BTreeSet::from([210001]));
+    }
+
+    #[test]
+    fn a_chest_tier_is_read_from_the_allowed_names_only() {
+        for (name, tier) in [
+            ("SceneObj_Chest_Default_Lv1", Some(1)),
+            ("SceneObj_Chest_Locked_Lv2", Some(2)),
+            ("SceneObj_Chest_Bramble_Lv3", Some(3)),
+            ("SceneObj_Chest_Frozen_Lv4", Some(4)),
+            ("SceneObj_Chest_Rock_Lv1", Some(1)),
+            ("SceneObj_Chest_DefaultFollowMove_Lv2", Some(2)),
+            ("SceneObj_Ticket_Chest_Default_Lv5", Some(5)),
+            ("SceneObj_EssenceChest_Locked_Lv3", Some(3)),
+            // Anything may follow the digit.
+            ("SceneObj_Chest_Default_Lv4_Fontaine", Some(4)),
+            // Not real tiered chests, or no tier 1-5.
+            ("SceneObj_Chest_Default_Lv0", None),
+            ("SceneObj_Chest_Default_Lv6", None),
+            ("SceneObj_Chest_Default_LvX", None),
+            ("SceneObj_Chest_Default_Lv", None),
+            ("SceneObj_Chest_Crude_Lv1", None),
+            ("SceneObj_Chest_Defaultx_Lv1", None),
+            ("SceneObj_Essence_Chest_Default_Lv1", None),
+            ("SceneObj_Ticket_EssenceChest_Default_Lv1", None),
+            ("Gear_Chest_Default_Lv1", None),
+            ("sceneobj_chest_default_lv1", None),
+            ("SceneObj_SearchPoint_Default", None),
+            ("", None),
+        ] {
+            assert_eq!(chest_tier(name), tier, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn chests_come_from_the_gadget_table() {
+        let mut data = AnimeGameData::new();
+        data.update_impl(&TestDataSource).await.unwrap();
+        assert_eq!(
+            data.chests().unwrap(),
+            &BTreeMap::from([(70211001, 1), (70211012, 2), (70290100, 4)])
+        );
+    }
+
+    #[test]
+    fn the_chest_credit_reason_is_known_per_game_version() {
+        assert_eq!(chest_credit_reason("7.2.0"), Some(39));
+        assert_eq!(chest_credit_reason("7.2.51"), Some(39));
+        assert_eq!(chest_credit_reason("7.3.0"), None);
+        assert_eq!(chest_credit_reason("7.20.0"), None);
+        assert_eq!(chest_credit_reason("7"), None);
+        assert_eq!(chest_credit_reason(""), None);
+    }
+
+    #[tokio::test]
+    async fn the_pinned_data_knows_the_chests() {
+        let pinned = Pinned::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../../game-data")).unwrap();
+        let id = pinned.id().to_string();
+        let chests = AnimeGameData::fetch_chests(&pinned, &id).await;
+        // 7.2: 136 gadgets, every tier.
+        assert_eq!(chests.len(), 136);
+        for tier in 1..=5 {
+            assert!(
+                chests.values().any(|t| *t == tier),
+                "no chest of tier {tier}"
+            );
+        }
     }
 
     #[tokio::test]

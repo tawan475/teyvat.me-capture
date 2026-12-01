@@ -299,6 +299,8 @@
     <string name="share_part_events_line">Girişte süren etkinlikler ve ilerlemeleri</string>
     <string name="share_part_miliastra">Bin Yıldız Diyarı</string>
     <string name="share_part_miliastra_line">Sahip olunan kozmetikler</string>
+    <string name="share_part_chests">Sandıklar</string>
+    <string name="share_part_chests_line">Görülen ve açılan sandıklar, yerleri ve verdikleri. Yalnızca yüklemelerde, kayıtlı dosyalarda asla</string>
     <string name="update_mode_label">Yeni bir sürüm çıktığında</string>
     <string name="update_mode_install">Kendiliğinden yükle</string>
     <string name="update_mode_install_line">İndirir ve denetler; “Şimdi yükle”ye dokun</string>
