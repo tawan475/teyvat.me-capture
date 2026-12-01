@@ -473,7 +473,7 @@ mod tests {
 
     #[test]
     fn the_chests_start_on_and_only_a_users_choice_is_saved() {
-        assert!(CHESTS_DEFAULT_ON);
+        const { assert!(CHESTS_DEFAULT_ON) };
         // A new install, a setting saved before the chests existed (with
         // parts off, and with none), and one saved by this branch's builds
         // from before the default was decided, which wrote `gi_chests` for
