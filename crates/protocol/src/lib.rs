@@ -2243,6 +2243,12 @@ pub fn classify_union(game_command: &GameCommand) -> Vec<(u16, CommandMatch)> {
     let Some(commands) = union_commands(game_command) else {
         return Vec::new();
     };
+    classify_union_commands(&commands)
+}
+
+/// [`classify_union`] over the commands [`union_commands`] already took out
+/// of a union, for a caller that reads them for something else too.
+pub fn classify_union_commands(commands: &[GameCommand]) -> Vec<(u16, CommandMatch)> {
     commands
         .iter()
         .filter_map(|inner| {

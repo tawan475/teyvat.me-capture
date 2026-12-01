@@ -6,7 +6,11 @@
 //! ones still closed and the ones opened while Capture ran.
 //!
 //! The protocol library hands over candidates (every gadget an
-//! entity-appear names, opening notify candidates, the scene entered); this
+//! entity-appear names, opening notify candidates, the scene entered), read
+//! from every server message and from each command inside the game's
+//! bundles of small notifies (`UnionCmdNotify`: entity-appears with ground
+//! drops came inside one, and a missed drop would leave a drops list that
+//! looks complete; such a command carries the union's send time); this
 //! keeps the gadgets on the game data's allow-list of real chests
 //! ([`teyvatme_game_data::chest_tier`]) and believes an opening only for a
 //! chest seen this login, in the scene the player is in. Nothing is

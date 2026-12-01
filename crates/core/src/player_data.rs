@@ -9160,4 +9160,76 @@ mod tests {
         assert_eq!(opened[7], 1_796_000_123u64);
         assert_eq!(opened[9], serde_json::json!([104_002, 3]));
     }
+
+    #[test]
+    fn chest_messages_inside_a_union_are_read_too() {
+        use teyvatme_protocol::{CommandMatch, GameCommand};
+        fn varint(out: &mut Vec<u8>, mut value: u64) {
+            loop {
+                let byte = (value & 0x7f) as u8;
+                value >>= 7;
+                if value == 0 {
+                    out.push(byte);
+                    return;
+                }
+                out.push(byte | 0x80);
+            }
+        }
+        fn bytes(out: &mut Vec<u8>, field: u64, body: &[u8]) {
+            varint(out, (field << 3) | 2);
+            varint(out, body.len() as u64);
+            out.extend_from_slice(body);
+        }
+        let commands = chest_commands_at(Some(1_796_000_099_999));
+        let [enter, appear, ground, _credit, open] = &commands[..] else {
+            panic!("five chest commands");
+        };
+        // One entity-appear holding the chest and the drop it owns: the
+        // chest's list entry (its appear type left off) before the drop's
+        // message (its entry and the dropped things' appear type).
+        let chest_entry = appear
+            .proto_data
+            .strip_suffix(&[9 << 3, 1])
+            .expect("the appear type closes the chest's message");
+        let both = [chest_entry, &ground.proto_data[..]].concat();
+        // The union (7.1's layout: entries on field 8, an id on 13 and a
+        // body on 6), sent with a header of its own; its commands have none.
+        let mut union = Vec::new();
+        for (id, body) in [(4469u64, &both), (22_094, &open.proto_data)] {
+            let mut entry = Vec::new();
+            varint(&mut entry, 13 << 3);
+            varint(&mut entry, id);
+            bytes(&mut entry, 6, body);
+            bytes(&mut union, 8, &entry);
+        }
+        let union = GameCommand {
+            command_id: 2246,
+            data_len: union.len() as u32,
+            proto_data: union,
+            ..enter.clone()
+        };
+        let classified = crate::decode::classify_commands(&[enter.clone(), union]);
+        let ids: Vec<u16> = classified
+            .iter()
+            .filter(|(_, found)| {
+                matches!(
+                    found,
+                    CommandMatch::Gadgets(_) | CommandMatch::ChestOpening(_)
+                )
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(ids, [4469, 22_094], "each read under its own id");
+        assert_eq!(crate::decode::changes_in(&classified), 0);
+        let mut data = chest_data();
+        let applied = crate::decode::apply_commands(&mut data, classified);
+        assert!(applied.chests && !applied.any());
+        assert!(chests_of(&data).get("seen").is_none());
+        // Opened at the union's send time, with the drop.
+        let opened = &chests_of(&data)["opened"][0];
+        assert_eq!(opened[2], 5001);
+        assert_eq!(opened[7], 1_796_000_099u64);
+        assert_eq!(opened[8], 70_211_001);
+        assert_eq!(opened[9], serde_json::json!([104_002, 3]));
+    }
 }

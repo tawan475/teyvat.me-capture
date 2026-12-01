@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 
 use teyvatme_protocol::{
     CommandMatch, GameCommand, GamePacket, GameSniffer, KeyState, PacketDirection, avatar_wardrobe,
-    classify_command, classify_union, flat_message, header_sent_ms, matches_avatar_team_update,
-    matches_chest_opening, matches_enter_scene, matches_entity_appear, matches_item_hint,
-    matches_records_message, matches_scene_request, matches_scene_team_update,
+    classify_command, classify_union_commands, flat_message, header_sent_ms,
+    matches_avatar_team_update, matches_chest_opening, matches_enter_scene, matches_entity_appear,
+    matches_item_hint, matches_records_message, matches_scene_request, matches_scene_team_update,
     matches_shop_purchase, player_nickname, union_commands,
 };
 use tokio::sync::mpsc;
@@ -342,50 +342,70 @@ pub fn classify_commands(commands: &[GameCommand]) -> Vec<(u16, CommandMatch)> {
                 // Both readings: an edited team (a slot and its team) is
                 // also the shape of the game's bundle of small notifies (an
                 // id and a body). The team is believed against the held
-                // characters; the bundle's commands are read as ever.
-                None if union_commands(command).is_some() => {
-                    let mut found = classify_union(command);
-                    if let Some(teams) = matches_avatar_team_update(&command.proto_data) {
-                        found.push((command.command_id, CommandMatch::TeamUpdate(teams)));
+                // characters; the bundle's commands are read as ever, and
+                // each also for the chests (an entity-appear with ground
+                // drops came inside one): a missed drop would leave a drops
+                // list that looks complete. An inner command has no header,
+                // so the union's send time stands for it.
+                None => match union_commands(command) {
+                    Some(inner) => {
+                        let mut found = classify_union_commands(&inner);
+                        if let Some(teams) = matches_avatar_team_update(&command.proto_data) {
+                            found.push((command.command_id, CommandMatch::TeamUpdate(teams)));
+                        }
+                        found.extend(inner.iter().filter_map(|inner| {
+                            chest_readings(&inner.proto_data, &command.proto_header)
+                                .map(|reading| (inner.command_id, reading))
+                        }));
+                        found
                     }
-                    found
-                }
-                // Both readings: a lone packed list (the Serenitea Pot's
-                // music) also passes as a nested message for the character
-                // updates. Each is recognised in `apply_commands` against
-                // the held data, which no message satisfies twice.
-                None => flat_message(command)
-                    .map(CommandMatch::Flat)
-                    .into_iter()
-                    .chain(matches_records_message(&command.proto_data).map(CommandMatch::Records))
-                    .chain(
-                        matches_avatar_team_update(&command.proto_data)
-                            .map(CommandMatch::TeamUpdate),
-                    )
-                    .chain(matches_scene_team_update(&command.proto_data).map(CommandMatch::Party))
-                    // A purchase: believed against the Bargains held.
-                    .chain(matches_shop_purchase(&command.proto_data).map(CommandMatch::ShopGoods))
-                    .map(|found| (command.command_id, found))
-                    .collect(),
+                    // Both readings: a lone packed list (the Serenitea Pot's
+                    // music) also passes as a nested message for the
+                    // character updates. Each is recognised in
+                    // `apply_commands` against the held data, which no
+                    // message satisfies twice.
+                    None => flat_message(command)
+                        .map(CommandMatch::Flat)
+                        .into_iter()
+                        .chain(
+                            matches_records_message(&command.proto_data).map(CommandMatch::Records),
+                        )
+                        .chain(
+                            matches_avatar_team_update(&command.proto_data)
+                                .map(CommandMatch::TeamUpdate),
+                        )
+                        .chain(
+                            matches_scene_team_update(&command.proto_data).map(CommandMatch::Party),
+                        )
+                        // A purchase: believed against the Bargains held.
+                        .chain(
+                            matches_shop_purchase(&command.proto_data).map(CommandMatch::ShopGoods),
+                        )
+                        .map(|found| (command.command_id, found))
+                        .collect(),
+                },
             };
-            // Read beside whatever else the message is: the chests' three
+            // Read beside whatever else the message is: the chests' four
             // messages ([`chest_readings`]).
             let mut found = found;
-            found.extend(chest_readings(command).map(|reading| (command.command_id, reading)));
+            found.extend(
+                chest_readings(&command.proto_data, &command.proto_header)
+                    .map(|reading| (command.command_id, reading)),
+            );
             found
         })
         .collect()
 }
 
-/// The chest state's readings of one server message (`gi_chests`): the
-/// gadgets and ground drops an entity-appear names, a chest opening
-/// candidate, an item hint (each with its header's send time), the scene
-/// entered. Each matcher refuses without allocating, so every message is
-/// asked; what they find is settled against the held chests in
-/// [`apply_commands`].
-fn chest_readings(command: &GameCommand) -> Option<CommandMatch> {
-    let bytes = &command.proto_data;
-    let sent_ms = || header_sent_ms(&command.proto_header);
+/// The chest state's readings of one server message's body (`gi_chests`):
+/// the gadgets and ground drops an entity-appear names, a chest opening
+/// candidate, an item hint (each with `header`'s send time: the message's
+/// own, or for a command inside a `UnionCmdNotify` the union's), the scene
+/// entered. Each matcher refuses without allocating, so every message, and
+/// every command inside a union, is asked; what they find is settled
+/// against the held chests in [`apply_commands`].
+fn chest_readings(bytes: &[u8], header: &[u8]) -> Option<CommandMatch> {
+    let sent_ms = || header_sent_ms(header);
     if let Some(mut appear) = matches_entity_appear(bytes) {
         appear.sent_ms = sent_ms();
         return Some(CommandMatch::Gadgets(appear));
