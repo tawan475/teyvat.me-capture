@@ -138,7 +138,7 @@ export interface Leyline {
     cosmetics?: Record<IdKey, UnixSeconds | 0>
   }
   /**
-   * [unreleased] The real tiered chests this login's packets showed in the player's own world:
+   * [1.18.8] The real tiered chests this login's packets showed in the player's own world:
    * those still closed, and those opened while Capture ran. Tracker uploads only (never in a file
    * Capture saves or copies); absent when the switch is off (then `gi_off` names it) or nothing was
    * seen this login, never `{}`.
@@ -805,7 +805,7 @@ export interface WishCursor {
 // 4.9 gi_tasks.expeditions is a list (sorted by doneAt) though each has a unique id;
 //     by the Record rule it would be Record<IdKey, {...}>.
 
-// ── gi_chests ─────────────────────────────────────────────── [unreleased]
+// ── gi_chests ────────────────────────────────────────────────── [1.18.8]
 
 /**
  * Contract v1. Each list is left out when empty, never `[]`. A chest is in one list at most.
@@ -874,5 +874,5 @@ export type GiOffPart =
   | 'gi_teapot'
   | 'gi_events'
   | 'gi_miliastra'
-  /** [unreleased] On by default; a user can switch it off. */
+  /** [1.18.8] On by default; a user can switch it off. */
   | 'gi_chests'

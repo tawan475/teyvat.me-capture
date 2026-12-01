@@ -2,7 +2,7 @@
 
 Each release's section is its GitHub release notes (`.github/workflows/release.yaml`).
 
-## Unreleased
+## 1.18.8
 
 - Teyvat.me Capture can now tell teyvat.me which chests you saw and opened in your
   own world, with where they are (`gi_chests`), for its map. It is on;
