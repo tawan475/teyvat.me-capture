@@ -917,6 +917,8 @@ impl Replay {
         }
         let key = report.state;
         let index = self.current(at).number - 1;
+        // As the monitor: before the verdict.
+        monitor::note_client_version(&mut self.player_data, &classified);
         let verdict = self.replacement.verdict_for_batch(key, &mut classified);
         match verdict {
             DataVerdict::Apply => {}

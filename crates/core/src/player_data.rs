@@ -779,6 +779,11 @@ pub struct PlayerHandover {
     /// chests: none).
     #[serde(default)]
     chests: chests::ChestState,
+    /// The running client's version ([`PlayerData::note_client_version`]).
+    /// Absent in a hand-over from builds before it: the chests' direct
+    /// credits then wait for the next login's token request.
+    #[serde(default)]
+    client_version: Option<String>,
 }
 
 impl PlayerHandover {
@@ -933,6 +938,11 @@ pub struct PlayerData {
     commission_reward: CommissionReward,
     /// `gi_chests`: the chests seen and opened this login.
     chests: chests::ChestState,
+    /// The running game client's version ("OSRELWin7.2.0_R…"), from its
+    /// token request at login; `None` until one came. Not account data:
+    /// kept by [`reset`](Self::reset) (the token request comes before the
+    /// login's data that replaces the held account).
+    client_version: Option<String>,
 }
 
 /// The Serenitea Pot's music ids lie in this range (7.1: Radiant Spincrystals
@@ -975,6 +985,7 @@ impl PlayerData {
             endgame: endgame::EndgameState::default(),
             commission_reward: CommissionReward::default(),
             chests: chests::ChestState::default(),
+            client_version: None,
             sharing: crate::sharing::Sharing::default(),
         }
     }
@@ -2366,6 +2377,7 @@ impl PlayerData {
             commission_reward: self.commission_reward.clone(),
             login_uid: self.login_uid,
             chests: self.chests.clone(),
+            client_version: self.client_version.clone(),
         }
     }
 
@@ -2416,6 +2428,7 @@ impl PlayerData {
         // The world's owner came with the exploration state: unknown, and
         // nothing is recorded until the scene requests say (contract rule 4).
         self.chests = handover.chests.resumed(self.world_known());
+        self.client_version = handover.client_version;
         unreadable
     }
 
@@ -8110,9 +8123,13 @@ mod tests {
         item.mut_material().count = 1;
         data.process_items(&[item]);
         data.set_clock(1_796_000_000);
+        data.note_client_version(CLIENT_7_2);
         share_chests(&mut data, true);
         data
     }
+
+    /// A running 7.2 client, as its token request names it.
+    const CLIENT_7_2: &str = "OSRELWin7.2.0_R11111111_S22222222_D33333333";
 
     fn share_chests(data: &mut PlayerData, on: bool) {
         use crate::sharing::{CHESTS_ON, PartsOff, Sharing};
@@ -8770,7 +8787,7 @@ mod tests {
             chests_of(&data)["opened"][0][9],
             serde_json::json!([104_002, 3])
         );
-        // A game version the game data knows no credit reason for: none.
+        // No running client's version known (and no pinned reason): none.
         let mut data = PlayerData::new(
             TestGameData {
                 chests: r#""70211001": 1"#,
@@ -8834,6 +8851,74 @@ mod tests {
         data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]);
         assert!(data.note_chest_opening(opening_at(133_001_005, 5001, 3, OPENED_MS)));
         assert_eq!(chests_of(&data)["opened"][0].as_array().unwrap().len(), 9);
+    }
+
+    /// One chest seen, a ground drop and a reason-39 credit in the opening's
+    /// millisecond, opened: what its drops element says.
+    fn opened_drops(data: &mut PlayerData) -> serde_json::Value {
+        data.note_entity_appear(&dropped(
+            OPENED_MS,
+            vec![drop(68_000_001, 67_105_001, 104_002, 3)],
+        ));
+        data.note_item_hint(&credit(39, Some(OPENED_MS), &[(202, 1234)]));
+        assert!(data.note_chest_opening(opening_at(133_001_005, 5001, 3, OPENED_MS)));
+        chests_of(data)["opened"][0][9].clone()
+    }
+
+    #[test]
+    fn the_credit_reason_follows_the_running_client_not_the_pinned_data() {
+        let tied = serde_json::json!([202, 1234, 104_002, 3]);
+        let ground_only = serde_json::json!([104_002, 3]);
+        // A running 7.2 client: the credits are tied.
+        let mut data = one_chest_seen();
+        assert_eq!(data.chest_credit_reason(), Some(39));
+        assert_eq!(opened_drops(&mut data), tied);
+        // The client's version unknown, though the pinned data (7.2) has a
+        // reason: no credits, the ground drops still.
+        let mut data = one_chest_seen();
+        data.client_version = None;
+        assert_eq!(data.chest_credit_reason(), None);
+        assert_eq!(opened_drops(&mut data), ground_only);
+        // A client with no pinned reason (the next version before a Capture
+        // release): none either.
+        let mut data = one_chest_seen();
+        data.note_client_version("OSRELWin7.3.0_R11111111_S22222222_D33333333");
+        assert_eq!(data.chest_credit_reason(), None);
+        assert_eq!(opened_drops(&mut data), ground_only);
+        // Something that names no version: none.
+        data.note_client_version("not a version");
+        assert_eq!(data.chest_credit_reason(), None);
+        // The token request's claim reaches the data through the decode
+        // helper, and a login's reset keeps it (the request comes first).
+        let mut data = one_chest_seen();
+        data.client_version = None;
+        crate::decode::note_client_version(
+            &mut data,
+            &[(
+                1,
+                teyvatme_protocol::CommandMatch::ClientVersion(CLIENT_7_2.to_owned()),
+            )],
+        );
+        data.reset();
+        assert_eq!(data.chest_credit_reason(), Some(39));
+    }
+
+    #[test]
+    fn the_hand_over_carries_the_running_clients_version() {
+        // Carried: the next process ties credits at once.
+        let data = one_chest_seen();
+        let mut next = PlayerData::new(AnimeGameData::new());
+        next.resume(data.handover());
+        assert_eq!(next.chest_credit_reason(), Some(39));
+        // From a build that did not carry it: none until the next login's
+        // token request names it.
+        let mut old = serde_json::to_value(data.handover()).unwrap();
+        old.as_object_mut().unwrap().remove("client_version");
+        let mut next = one_chest_seen();
+        next.resume(serde_json::from_value(old).unwrap());
+        assert_eq!(next.chest_credit_reason(), None);
+        next.note_client_version(CLIENT_7_2);
+        assert_eq!(next.chest_credit_reason(), Some(39));
     }
 
     #[test]

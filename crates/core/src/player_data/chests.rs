@@ -18,8 +18,11 @@
 //! Each opened chest carries what its opening gave (contract addition 1):
 //! the items that appeared on the ground naming the chest's entity as their
 //! owner, held a few seconds by owner until the opening notify comes, and
-//! the item hints of the game data's "opened a chest" reason decoded since
-//! the previous opening and within a second of it.
+//! the item hints of the "opened a chest" reason decoded since the previous
+//! opening and within a second of it. That reason is the one pinned for the
+//! running client's version (its token request at login), never the pinned
+//! game data's: a client version that is unknown, or has no pinned reason,
+//! ties no credits.
 
 use std::collections::BTreeMap;
 
@@ -352,15 +355,37 @@ impl PlayerData {
         changed
     }
 
-    /// An item hint: held for the next chest opening when its reason is the
-    /// game data's "opened a chest" for this game version. On a version the
-    /// game data knows no such reason for, no credit is tied (never
-    /// guessed).
+    /// The running client's version, from its token request at login
+    /// ("OSRELWin7.2.0_R…"): it picks the chests' credit reason
+    /// ([`Self::chest_credit_reason`]). The newest one wins; a login's
+    /// reset keeps it.
+    pub fn note_client_version(&mut self, version: &str) {
+        if self.client_version.as_deref() != Some(version) {
+            tracing::debug!(
+                credit_reason = ?client_credit_reason(Some(version)),
+                "the running client's version"
+            );
+            self.client_version = Some(version.to_owned());
+        }
+    }
+
+    /// The item hint reason that means "opened a chest" for the running
+    /// client's major.minor ([`teyvatme_game_data::chest_credit_reason`]),
+    /// or `None` while the client's version is unknown or has no pinned
+    /// reason: then no credit is tied (never guessed).
+    pub fn chest_credit_reason(&self) -> Option<u32> {
+        client_credit_reason(self.client_version.as_deref())
+    }
+
+    /// An item hint: held for the next chest opening when its reason is
+    /// "opened a chest" for the running client's version
+    /// ([`Self::chest_credit_reason`]). While that version is unknown or has
+    /// no pinned reason, no credit is tied (never guessed).
     pub fn note_item_hint(&mut self, hint: &ItemHint) {
         if !self.records_chests() {
             return;
         }
-        let Some(reason) = self.game_data.chest_credit_reason() else {
+        let Some(reason) = self.chest_credit_reason() else {
             return;
         };
         if hint.reason != reason {
@@ -463,7 +488,7 @@ impl PlayerData {
             return false;
         };
         let at_ms = opening.sent_ms.unwrap_or(time * 1000);
-        let no_reason = self.game_data.chest_credit_reason().is_none();
+        let no_reason = self.chest_credit_reason().is_none();
         let state = &mut self.chests;
         let Some(current) = state.scene else {
             return false;
@@ -500,7 +525,7 @@ impl PlayerData {
         };
         if no_reason && !state.warned_no_reason {
             tracing::warn!(
-                "the game data knows no chest credit reason for its version: chest drops leave out Mora, Primogems and other direct credits"
+                "no chest credit reason is known for the running client's version: chest drops leave out Mora, Primogems and other direct credits"
             );
             state.warned_no_reason = true;
         }
@@ -616,4 +641,12 @@ impl PlayerData {
         };
         (chests.seen.is_some() || chests.opened.is_some()).then_some(chests)
     }
+}
+
+/// The chest credit reason for a client version string ("OSRELWin7.2.0_R…":
+/// the dotted version after the release letters), or `None`.
+fn client_credit_reason(version: Option<&str>) -> Option<u32> {
+    let release = version?.split('_').next()?;
+    let dotted = release.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    teyvatme_game_data::chest_credit_reason(dotted)
 }

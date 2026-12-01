@@ -65,6 +65,18 @@ impl KeyReport {
     }
 }
 
+/// Hand the running client's version (the token request at login) to the
+/// held data, before the batch's verdict: a batch held or replaced must not
+/// lose it, and the wish history takes it out of the batch. It picks the
+/// chests' credit reason ([`PlayerData::note_client_version`]).
+pub fn note_client_version(player_data: &mut PlayerData, classified: &[(u16, CommandMatch)]) {
+    for (_, found) in classified {
+        if let CommandMatch::ClientVersion(version) = found {
+            player_data.note_client_version(version);
+        }
+    }
+}
+
 /// Take the login's UID ([`KeyReport::login_uid`]) into the captured data,
 /// for a batch the [`DataReplacement`] gave `verdict`. Called after the
 /// verdict was acted on (after the reset of [`DataVerdict::ReplaceThenApply`])

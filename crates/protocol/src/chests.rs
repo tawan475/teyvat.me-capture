@@ -401,7 +401,7 @@ fn entity(bytes: &[u8]) -> Option<Entity> {
 /// only (the appear type and its parameter); every entry an entity (a type
 /// and an id), at least one of them a gadget with its group and config or,
 /// when a varint beside the list is the appear type of dropped things
-/// ([`APPEAR_DROP`]), an item on the ground naming its owner. Every gadget
+/// (`APPEAR_DROP`), an item on the ground naming its owner. Every gadget
 /// is returned, chest or not, and every drop, whoever its owner: the caller
 /// keeps the ones it knows.
 pub fn matches_entity_appear(bytes: &[u8]) -> Option<EntityAppear> {
@@ -469,7 +469,7 @@ fn hint_item(bytes: &[u8]) -> Option<(u32, u32)> {
 /// An item hint (`ItemAddHintNotify`), or `None`.
 ///
 /// The shape: exactly one varint (the reason) beside one or more entries
-/// (each item and its count; at most [`MAX_HINT_ITEMS`]) that hold only
+/// (each item and its count; at most `MAX_HINT_ITEMS`) that hold only
 /// varints at fields 1, 2 and 4. Hints of every reason pass: the caller
 /// keeps the reason that means a chest was opened.
 pub fn matches_item_hint(bytes: &[u8]) -> Option<ItemHint> {
