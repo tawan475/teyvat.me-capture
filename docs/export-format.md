@@ -25,7 +25,7 @@ On the developer page: [what a file holds](https://teyvat.me/developers#file) an
 |---|---|---|
 | GOOD: `characters`, `weapons`, `artifacts`, `materials`, `timestamp` | yes, filtered by your export settings | yes, the whole account |
 | [`leyline`](https://teyvat.me/developers#file) (the Leyline version, `1`) | yes | yes |
-| `gi_achievements`, `gi_achievement_times`, `gi_player`, `gi_characters`, `gi_anecdotes`, `gi_tasks`, `gi_collections`, `gi_wardrobe`, `gi_exploration`, `gi_achievement_progress`, `gi_events`, `gi_teapot`, `gi_miliastra`, `gi_endgame` | yes | yes |
+| `gi_achievements`, `gi_achievement_times`, `gi_player`, `gi_characters`, `gi_anecdotes`, `gi_tasks`, `gi_collections`, `gi_wardrobe`, `gi_exploration`, `gi_achievement_progress`, `gi_achievement_counts`, `gi_events`, `gi_teapot`, `gi_miliastra`, `gi_endgame` | yes | yes |
 | [`gi_guid` and `gi_exp`](https://teyvat.me/developers#gi_guid) on each weapon and artifact | no | yes |
 | `gi_rolls` on each artifact (every substat roll, in order) | yes | yes |
 | `gi_capture` (why the snapshot was taken) | no | yes |
@@ -55,6 +55,7 @@ Each key links to its entry on the [developer page](https://teyvat.me/developers
 | [`gi_tasks`](https://teyvat.me/developers#gi_tasks) | What a planner can tick: commissions, the Spiral Abyss, expeditions, realm currency, Welkin Moon, the Epitomized Path, the resin clock, the resin spent today, and weekly boss discounts, boss respawns, Adventure Rank rewards claimed, and login event calendars. |
 | [`gi_collections`](https://teyvat.me/developers#gi_collections) | What you've collected: the Radiant Spincrystals in your Serenitea Pot, the Archive, enemies defeated, the Adventurer Handbook, Aranara, your TCG cards and decks, your recipes, and Hangout Events, monsters seen, furnishing blueprints, and crafting, forging and processing recipes, TCG challenges, the music game, furnishing sets, companions' rewards and NPCs met, and the quests finished or in progress. |
 | [`gi_achievement_progress`](https://teyvat.me/developers#gi_achievement_progress) | How far each unfinished achievement is. |
+| `gi_achievement_counts` | The count the game holds for each finished achievement it sent one for: it keeps running past the goal. From 1.18.9. |
 | [`gi_events`](https://teyvat.me/developers#gi_events) | The events running and your progress in each. |
 | [`gi_teapot`](https://teyvat.me/developers#gi_teapot) | The Serenitea Pot's comfort per realm. |
 | [`gi_miliastra`](https://teyvat.me/developers#gi_miliastra) | Miliastra Wonderland cosmetics owned. |

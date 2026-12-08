@@ -40,7 +40,8 @@ pub enum Part {
     /// `gi_tasks.resin`, `gi_tasks.resinSpent` and the bag's
     /// `materials.OriginalResin`.
     Numbers,
-    /// `gi_achievements`, `gi_achievement_times`, `gi_achievement_progress`.
+    /// `gi_achievements`, `gi_achievement_times`, `gi_achievement_progress`,
+    /// `gi_achievement_counts`.
     Achievements,
     Anecdotes,
     Tasks,
@@ -349,6 +350,7 @@ impl Sharing {
             good.gi_achievements = None;
             good.gi_achievement_times = None;
             good.gi_achievement_progress = None;
+            good.gi_achievement_counts = None;
         }
         if off(Part::Anecdotes) {
             good.gi_anecdotes = None;
@@ -572,6 +574,7 @@ mod tests {
                 "gi_achievements",
                 "gi_achievement_times",
                 "gi_achievement_progress",
+                "gi_achievement_counts",
             ],
             Part::Anecdotes => &["gi_anecdotes"],
             Part::Tasks => &["gi_tasks"],

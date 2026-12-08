@@ -2,6 +2,14 @@
 
 Each release's section is its GitHub release notes (`.github/workflows/release.yaml`).
 
+## 1.18.9
+
+- The export now has the count the game keeps for achievements you have
+  already finished (`gi_achievement_counts`), for example "213" on an
+  achievement whose goal was 60. It follows the Achievements switch in
+  Settings › Sharing, and goes with the uploads and files that happen
+  anyway.
+
 ## 1.18.8
 
 - Teyvat.me Capture can now tell teyvat.me which chests you saw and opened in your

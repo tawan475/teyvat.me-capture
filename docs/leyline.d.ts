@@ -114,6 +114,14 @@ export interface Leyline {
   /** [shipped] How far each unfinished achievement is, by achievement id (those with a total). */
   gi_achievement_progress?: Record<IdKey, { progress: number; total: number }>
   /**
+   * The count the game holds for each finished achievement it sent one for, by achievement id
+   * (80000-99999), ids ascending: it keeps running past the goal, so it is the goal or more
+   * (1 to 4294967295). An id left out had no count; the key is left out when none had one,
+   * never `{}`. At most 5,000 entries. In files and uploads, never in a live batch. From
+   * Capture 1.18.9.
+   */
+  gi_achievement_counts?: Record<IdKey, number>
+  /**
    * [shipped] The events running when the game was asked (right after login), by event id
    * (NewActivityExcelConfigData): this run's schedule id, when it opened and closes, and
    * its progress counters by watcher id (absent when it has none).
@@ -862,7 +870,7 @@ export type GiOffPart =
   /** gi_player: everything else; also gi_tasks.resin, gi_tasks.resinSpent
    *  and materials.OriginalResin. */
   | 'gi_player.numbers'
-  /** With gi_achievement_times and gi_achievement_progress. */
+  /** With gi_achievement_times, gi_achievement_progress and gi_achievement_counts. */
   | 'gi_achievements'
   | 'gi_anecdotes'
   | 'gi_tasks'
