@@ -1392,11 +1392,20 @@ impl PlayerData {
     }
 
     /// Keep a profile card, replacing an earlier one of the same player; at
-    /// most [`MAX_PROFILES`], the newest kept.
+    /// most [`MAX_PROFILES`], the newest kept. The account's own card is
+    /// never the one dropped: it comes once, at login, so eight other
+    /// players' cards after it lost the name card, picture, birthday and
+    /// signature until the next login.
     pub fn process_profile(&mut self, profile: teyvatme_protocol::SocialProfile) {
         self.profiles.retain(|held| held.uid != profile.uid);
         if self.profiles.len() >= MAX_PROFILES {
-            self.profiles.remove(0);
+            let own = self.account_uid();
+            let oldest = self
+                .profiles
+                .iter()
+                .position(|held| Some(held.uid) != own)
+                .unwrap_or(0);
+            self.profiles.remove(oldest);
         }
         self.profiles.push(profile);
     }
@@ -6481,10 +6490,60 @@ mod tests {
         // Only the nickname on the card: no signature set.
         data.process_profile(card(812_345_678, &["player01"]));
         assert_eq!(player(&data)["signature"], "");
+        // Other players' cards after it never push the account's own out.
+        for other in 0..20 {
+            data.process_profile(card(811_111_200 + other, &["player03"]));
+        }
+        assert_eq!(player(&data)["nameCard"], 210_001);
+        assert_eq!(data.profiles.len(), MAX_PROFILES);
         // A new login forgets them.
         data.reset();
         data.process_items(&[mora()]);
         assert!(player(&data).get("nickname").is_none());
+    }
+
+    #[test]
+    fn an_update_of_one_event_keeps_the_others() {
+        use teyvatme_protocol::EventInfo;
+        let mut data = player_data();
+        let event = |end: u32| EventInfo {
+            schedule: 1,
+            start: 1_790_000_000,
+            end,
+            watchers: BTreeMap::new(),
+        };
+        let ids = |data: &PlayerData| -> Vec<u32> {
+            data.collections
+                .events
+                .as_ref()
+                .unwrap()
+                .keys()
+                .copied()
+                .collect()
+        };
+        // The login's list.
+        data.process_collection(collections::CollectionPart::Events(BTreeMap::from([
+            (5001, event(1_791_000_000)),
+            (5002, event(1_791_000_000)),
+            (5003, event(1_791_000_000)),
+        ])));
+        // In play the game sends one event as it moves on, alone.
+        data.process_collection(collections::CollectionPart::Events(BTreeMap::from([(
+            5002,
+            event(1_792_000_000),
+        )])));
+        assert_eq!(ids(&data), vec![5001, 5002, 5003]);
+        assert_eq!(
+            data.collections.events.as_ref().unwrap()[&5002].end,
+            1_792_000_000
+        );
+        // A new login starts its list over.
+        data.reset();
+        data.process_collection(collections::CollectionPart::Events(BTreeMap::from([(
+            5004,
+            event(1_791_000_000),
+        )])));
+        assert_eq!(ids(&data), vec![5004]);
     }
 
     #[test]
@@ -6551,6 +6610,11 @@ mod tests {
                 "currentTeam": 5,
             })
         );
+        // A later message of a few characters has no wardrobe: what is held
+        // stays.
+        data.process_collection(CollectionPart::Wardrobe(AvatarWardrobe::default()));
+        let later = serde_json::to_value(data.export_at(&settings(), NOW_SECS * 1000).0).unwrap();
+        assert_eq!(later["gi_wardrobe"], json["gi_wardrobe"]);
         data.reset();
         assert!(data.is_empty());
     }
