@@ -187,6 +187,11 @@ pub struct Good {
     /// How far each unfinished achievement is (those with a total).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub gi_achievement_progress: Option<BTreeMap<u32, GiAchievementProgress>>,
+    /// The count the game holds for each finished achievement it sent one
+    /// for, by achievement id (contract v1): it keeps running past the goal.
+    /// Omitted when there is none, never `{}`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub gi_achievement_counts: Option<BTreeMap<u32, u32>>,
     /// The events running when the game was asked (right after login), by
     /// event id, with their progress counters.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -1131,7 +1136,8 @@ pub struct GiTasks {
     pub sign_ins: Option<BTreeMap<u32, GiSignIn>>,
     /// When each boss and elite of the Adventurer Handbook respawns, by its
     /// Handbook id (`InvestigationMonsterConfigData`): one time per spot, unix
-    /// seconds, ascending; a time already past means it is up.
+    /// seconds, ascending; a time already past means it is up (0: never
+    /// defeated). No times: the boss is still locked behind its quest.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub respawns: Option<BTreeMap<u32, Vec<u32>>>,
     /// The Original Resin spent today (Capture 1.16.0).
@@ -1689,6 +1695,7 @@ pub(crate) mod tests {
                     total: 10,
                 },
             )])),
+            gi_achievement_counts: Some(BTreeMap::from([(80001, 213)])),
             gi_exploration: Some(GiExploration {
                 statues: Some(BTreeMap::from([(
                     1,
@@ -1874,6 +1881,7 @@ pub(crate) mod tests {
                 "artifacts",
                 "characters",
                 "format",
+                "gi_achievement_counts",
                 "gi_achievement_progress",
                 "gi_achievement_times",
                 "gi_achievements",
@@ -2143,6 +2151,7 @@ pub(crate) mod tests {
             gi_collections: None,
             gi_wardrobe: None,
             gi_achievement_progress: None,
+            gi_achievement_counts: None,
             gi_events: None,
             gi_teapot: None,
             gi_miliastra: None,

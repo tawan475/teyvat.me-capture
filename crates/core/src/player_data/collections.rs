@@ -554,9 +554,36 @@ impl PlayerData {
                 }
             }
             CollectionPart::WeaponSkins(found) => state.weapon_skins = Some(found),
-            CollectionPart::Wardrobe(found) => state.wardrobe = Some(found),
+            // Read from every message that lists characters, and not only the
+            // login's holds the wardrobe: a later one with a few characters
+            // (7.2 command 25789) has none of it, and replacing the held one
+            // with it left `gi_wardrobe` with the weapon skins alone. So a
+            // part a message lacks keeps what is held.
+            CollectionPart::Wardrobe(found) => match &mut state.wardrobe {
+                Some(held) => {
+                    if !found.gliders.is_empty() {
+                        held.gliders = found.gliders;
+                    }
+                    if !found.outfits.is_empty() {
+                        held.outfits = found.outfits;
+                    }
+                    if !found.trails.is_empty() {
+                        held.trails = found.trails;
+                    }
+                    if !found.teams.is_empty() {
+                        held.teams = found.teams;
+                        held.current_team = found.current_team.or(held.current_team);
+                    }
+                }
+                None => state.wardrobe = Some(found),
+            },
             CollectionPart::Hangouts(found) => state.hangouts = Some(found),
-            CollectionPart::Events(found) => state.events = Some(found),
+            // The whole list comes once a login; in play the game sends one
+            // event at a time as it moves on, and replacing the list with it
+            // dropped every other event until the next login.
+            CollectionPart::Events(found) => {
+                state.events.get_or_insert_with(BTreeMap::new).extend(found);
+            }
             CollectionPart::Comfort(found) => state.comfort = Some(found),
             CollectionPart::TcgChallenges(found) => state.tcg_challenges = Some(found),
             CollectionPart::TcgTavern(found) => state.tcg_tavern = Some(found),

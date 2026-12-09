@@ -123,6 +123,13 @@ fn achievement_completed(achievement: &Achievement) -> bool {
     achievement.status == 2 || achievement.status == 3
 }
 
+/// The ids `gi_achievement_counts` may name (its contract; the tracker drops
+/// the whole key over one outside it).
+const ACHIEVEMENT_COUNT_IDS: std::ops::RangeInclusive<u32> = 80_000..=99_999;
+
+/// The most entries `gi_achievement_counts` holds (its contract).
+const MAX_ACHIEVEMENT_COUNTS: usize = 5_000;
+
 /// 2020-09-15 00:00:00 UTC, two weeks before the game launched: nothing was
 /// finished or obtained before it.
 const EARLIEST_PLAUSIBLE_TIME: u64 = 1_600_128_000;
@@ -1106,6 +1113,9 @@ impl PlayerData {
     /// unchanged ones, so most change nothing.
     ///
     /// Changed means the status, the finish time or a known progress moved.
+    /// The count of one that was finished and stays so keeps running
+    /// (`gi_achievement_counts`): it is kept, and is not a change either, so
+    /// it rides on the snapshots that happen anyway and never causes one.
     /// An update can carry a progress pair the full list did not (7.2 sends
     /// `1/1` on finished ones): that is kept, but on its own it is not a
     /// change, so a re-send differing only in it counts as no new data.
@@ -1124,12 +1134,14 @@ impl PlayerData {
             let Some(held) = self.achievements.get_mut(&update.id) else {
                 continue;
             };
+            let still_finished = achievement_completed(held) && achievement_completed(update);
             let moved = update.status != held.status
                 || update.finish_timestamp != held.finish_timestamp
-                || matches!(
-                    (held.progress, update.progress),
-                    (Some(was), Some(now)) if was != now
-                );
+                || (!still_finished
+                    && matches!(
+                        (held.progress, update.progress),
+                        (Some(was), Some(now)) if was != now
+                    ));
             let next = Achievement {
                 progress: update.progress.or(held.progress),
                 ..update.clone()
@@ -1380,11 +1392,20 @@ impl PlayerData {
     }
 
     /// Keep a profile card, replacing an earlier one of the same player; at
-    /// most [`MAX_PROFILES`], the newest kept.
+    /// most [`MAX_PROFILES`], the newest kept. The account's own card is
+    /// never the one dropped: it comes once, at login, so eight other
+    /// players' cards after it lost the name card, picture, birthday and
+    /// signature until the next login.
     pub fn process_profile(&mut self, profile: teyvatme_protocol::SocialProfile) {
         self.profiles.retain(|held| held.uid != profile.uid);
         if self.profiles.len() >= MAX_PROFILES {
-            self.profiles.remove(0);
+            let own = self.account_uid();
+            let oldest = self
+                .profiles
+                .iter()
+                .position(|held| Some(held.uid) != own)
+                .unwrap_or(0);
+            self.profiles.remove(oldest);
         }
         self.profiles.push(profile);
     }
@@ -1656,6 +1677,24 @@ impl PlayerData {
                 let (progress, total) = ach.progress?;
                 (total > 0).then_some((ach.id, good::GiAchievementProgress { progress, total }))
             })
+            .collect();
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// `gi_achievement_counts` (contract v1, agreed with the tracker
+    /// 2026-12-08): the count of each finished achievement the game sent one
+    /// for, also one equal to its goal; `None` when there is none. The game
+    /// leaves a count of 0 off the wire, so 0 is never written.
+    fn export_achievement_counts(&self) -> Option<BTreeMap<u32, u32>> {
+        let out: BTreeMap<u32, u32> = self
+            .achievements
+            .values()
+            .filter(|ach| achievement_completed(ach) && ACHIEVEMENT_COUNT_IDS.contains(&ach.id))
+            .filter_map(|ach| {
+                let (count, _) = ach.progress?;
+                (count > 0).then_some((ach.id, count))
+            })
+            .take(MAX_ACHIEVEMENT_COUNTS)
             .collect();
         (!out.is_empty()).then_some(out)
     }
@@ -2676,6 +2715,7 @@ impl PlayerData {
             gi_tasks: self.export_tasks(now_ms / 1000),
             gi_collections: self.export_collections(),
             gi_achievement_progress: self.export_achievement_progress(),
+            gi_achievement_counts: self.export_achievement_counts(),
             gi_events: self.export_events(),
             gi_teapot: self.export_teapot(),
             gi_miliastra: self.export_miliastra(),
@@ -6450,10 +6490,60 @@ mod tests {
         // Only the nickname on the card: no signature set.
         data.process_profile(card(812_345_678, &["player01"]));
         assert_eq!(player(&data)["signature"], "");
+        // Other players' cards after it never push the account's own out.
+        for other in 0..20 {
+            data.process_profile(card(811_111_200 + other, &["player03"]));
+        }
+        assert_eq!(player(&data)["nameCard"], 210_001);
+        assert_eq!(data.profiles.len(), MAX_PROFILES);
         // A new login forgets them.
         data.reset();
         data.process_items(&[mora()]);
         assert!(player(&data).get("nickname").is_none());
+    }
+
+    #[test]
+    fn an_update_of_one_event_keeps_the_others() {
+        use teyvatme_protocol::EventInfo;
+        let mut data = player_data();
+        let event = |end: u32| EventInfo {
+            schedule: 1,
+            start: 1_790_000_000,
+            end,
+            watchers: BTreeMap::new(),
+        };
+        let ids = |data: &PlayerData| -> Vec<u32> {
+            data.collections
+                .events
+                .as_ref()
+                .unwrap()
+                .keys()
+                .copied()
+                .collect()
+        };
+        // The login's list.
+        data.process_collection(collections::CollectionPart::Events(BTreeMap::from([
+            (5001, event(1_791_000_000)),
+            (5002, event(1_791_000_000)),
+            (5003, event(1_791_000_000)),
+        ])));
+        // In play the game sends one event as it moves on, alone.
+        data.process_collection(collections::CollectionPart::Events(BTreeMap::from([(
+            5002,
+            event(1_792_000_000),
+        )])));
+        assert_eq!(ids(&data), vec![5001, 5002, 5003]);
+        assert_eq!(
+            data.collections.events.as_ref().unwrap()[&5002].end,
+            1_792_000_000
+        );
+        // A new login starts its list over.
+        data.reset();
+        data.process_collection(collections::CollectionPart::Events(BTreeMap::from([(
+            5004,
+            event(1_791_000_000),
+        )])));
+        assert_eq!(ids(&data), vec![5004]);
     }
 
     #[test]
@@ -6520,6 +6610,11 @@ mod tests {
                 "currentTeam": 5,
             })
         );
+        // A later message of a few characters has no wardrobe: what is held
+        // stays.
+        data.process_collection(CollectionPart::Wardrobe(AvatarWardrobe::default()));
+        let later = serde_json::to_value(data.export_at(&settings(), NOW_SECS * 1000).0).unwrap();
+        assert_eq!(later["gi_wardrobe"], json["gi_wardrobe"]);
         data.reset();
         assert!(data.is_empty());
     }
@@ -7293,6 +7388,16 @@ mod tests {
         );
         assert_eq!(data.achievements[&80001], resent);
         assert_eq!(data.apply_achievement_updates(&[resent]), 0);
+        // A finished one's count running on: kept, not counted.
+        let ran_on = Achievement {
+            progress: Some((7, 1)),
+            ..achievement(80001, 3, Some(1_700_000_000))
+        };
+        assert_eq!(
+            data.apply_achievement_updates(std::slice::from_ref(&ran_on)),
+            0
+        );
+        assert_eq!(data.achievements[&80001], ran_on);
         // Real progress counts.
         let progressed = Achievement {
             progress: Some((4, 10)),
@@ -8555,6 +8660,94 @@ mod tests {
         );
         assert!(!data.note_chest_opening(opening(133_001_005, 5001, 3)));
         assert_eq!(chests_of(&data), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn finished_achievements_export_the_counts_the_game_sent() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/gi-achievement-counts-fixture.json"
+        ))
+        .unwrap();
+        let cases: Vec<&String> = fixture.as_object().unwrap().keys().collect();
+        assert_eq!(cases, ["full", "noCounts", "single", "switchedOff"]);
+        // Capture's own reader takes every case and writes the key back as
+        // it was, ids ascending, or leaves it out.
+        for case in cases {
+            let good: good::Good = serde_json::from_value(fixture[case].clone()).unwrap();
+            let written = serde_json::to_string(&serde_json::to_value(&good).unwrap()).unwrap();
+            let written: serde_json::Value = serde_json::from_str(&written).unwrap();
+            let (written, expected) = (
+                &written["gi_achievement_counts"],
+                &fixture[case]["gi_achievement_counts"],
+            );
+            assert_eq!(written, expected, "{case}");
+            let ids = |value: &serde_json::Value| -> Vec<String> {
+                value
+                    .as_object()
+                    .map(|map| map.keys().cloned().collect())
+                    .unwrap_or_default()
+            };
+            assert_eq!(ids(written), ids(expected), "{case}: id order");
+        }
+
+        // The fixture's `full` case from held achievements: finished ones
+        // with a count (equal to the goal, past it, on a goal of 1), and
+        // none for an unfinished one, a finished one without a count, a
+        // count of 0, or an id outside the contract's range.
+        let count = |id, status, progress| Achievement {
+            progress,
+            ..achievement(id, status, (status >= 2).then_some(1_700_000_000))
+        };
+        let mut data = player_data();
+        data.process_achievements(&[
+            count(80001, 3, Some((1, 1))),
+            count(80002, 3, None),
+            count(81010, 2, Some((7, 1))),
+            count(84017, 3, Some((5000, 5000))),
+            count(84018, 3, Some((20_000_000, 20_000))),
+            count(84019, 3, Some((20_000_000, 50_000))),
+            count(84020, 1, Some((3, 10))),
+            count(84021, 3, Some((0, 5))),
+            count(86003, 3, Some((60, 60))),
+            count(99999, 3, Some((u32::MAX, 1))),
+            count(100_000, 3, Some((9, 1))),
+        ]);
+        let good = data
+            .export_at(&ExportSettings::for_tracker(), 1_800_000_000_000)
+            .0;
+        let written = serde_json::to_value(&good).unwrap();
+        assert_eq!(
+            written["gi_achievement_counts"],
+            fixture["full"]["gi_achievement_counts"]
+        );
+        assert_eq!(
+            written["gi_achievement_progress"],
+            fixture["full"]["gi_achievement_progress"]
+        );
+        // An update moves a finished one's count: the next export has it.
+        assert_eq!(
+            data.apply_achievement_updates(&[count(81010, 2, Some((8, 1)))]),
+            0
+        );
+        let good = data
+            .export_at(&ExportSettings::for_tracker(), 1_800_000_000_000)
+            .0;
+        assert_eq!(good.gi_achievement_counts.unwrap()[&81010], 8);
+
+        // None with a count: the key is left out.
+        let mut data = player_data();
+        data.process_achievements(&[count(80001, 3, None), count(84020, 1, Some((3, 10)))]);
+        let good = data
+            .export_at(&ExportSettings::for_tracker(), 1_800_000_000_000)
+            .0;
+        assert!(good.gi_achievement_counts.is_none());
+        assert!(
+            !serde_json::to_value(&good)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("gi_achievement_counts")
+        );
     }
 
     #[test]

@@ -87,7 +87,6 @@ fun grouped(n: Int): String = String.format(Locale.US, "%,d", n)
 fun gameDataLabel(summary: Summary) = summary.gameData?.take(7) ?: "unknown"
 
 object Links {
-    const val GAME_PACKAGE = GameVpnService.GAME_PACKAGE
     const val SOURCE = "https://github.com/tawan475/teyvat.me-capture"
     const val ISSUES = "https://github.com/tawan475/teyvat.me-capture/issues/new"
     const val DISCORD = "https://discord.gg/W6GUY3UtAx"
@@ -108,9 +107,18 @@ object Links {
     val trackerSite: String get() = trackerApi.removeSuffix("/api")
     val trackerHost: String get() = Uri.parse(trackerApi).host ?: trackerApi
 
-    fun gameLaunch(context: Context): Intent? = context.packageManager.getLaunchIntentForPackage(GAME_PACKAGE)
+    /** The first of the game's apps that is installed, with how to open it. */
+    private fun installedGame(context: Context): Pair<String, Intent>? =
+        GameVpnService.GAME_PACKAGES.firstNotNullOfOrNull { game ->
+            context.packageManager.getLaunchIntentForPackage(game)?.let { game to it }
+        }
+
+    fun gameLaunch(context: Context): Intent? = installedGame(context)?.second
 
     /** Android has no API to stop another app: its App info page has Force stop. */
-    fun gameAppInfo(): Intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$GAME_PACKAGE"))
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun gameAppInfo(context: Context): Intent {
+        val game = installedGame(context)?.first ?: GameVpnService.GAME_PACKAGES.first()
+        return Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$game"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
 }

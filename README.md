@@ -214,6 +214,13 @@ Some names keep irminsul's spelling on purpose, or must still be read in it:
   `"Irminsul"`. Readers must accept both (the tracker takes it as a label:
   any string up to 64 characters). New in 1.17.2: `leyline`, the Leyline
   version (`1`), on every export and upload; files from before have none.
+- **`gi_achievement_counts`** (contract v1, agreed with the tracker
+  2026-12-08, from 1.18.9): `{"<achievement id>": count}` for each finished
+  achievement the game sent a count for (ids 80000-99999 ascending, count
+  1 to 4,294,967,295, at most 5,000, left out when empty). In files and
+  uploads like `gi_achievement_progress`, under the `gi_achievements`
+  Sharing switch, never in a live batch, and a count moving never causes
+  an upload by itself.
 - **`gi_chests`** (contract v1, agreed with the tracker 2026-11-30, from
   1.18.8): the chests a login's packets showed in the player's own
   world, `seen` and `opened`, as tuples of at least 8 numbers (addition 1:

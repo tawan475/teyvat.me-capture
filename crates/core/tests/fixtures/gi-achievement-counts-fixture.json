@@ -1,0 +1,56 @@
+{
+  "full": {
+    "format": "GOOD",
+    "version": 3,
+    "source": "contract-fixture",
+    "gi_player": {
+      "uid": 812345678
+    },
+    "gi_achievements": [80001, 80002, 81010, 84017, 84018, 84019, 86003, 99999],
+    "gi_achievement_progress": {
+      "84020": { "progress": 3, "total": 10 }
+    },
+    "gi_achievement_counts": {
+      "80001": 1,
+      "81010": 7,
+      "84017": 5000,
+      "84018": 20000000,
+      "84019": 20000000,
+      "86003": 60,
+      "99999": 4294967295
+    },
+    "gi_off": []
+  },
+  "single": {
+    "format": "GOOD",
+    "version": 3,
+    "source": "contract-fixture",
+    "gi_player": {
+      "uid": 812345678
+    },
+    "gi_achievements": [80001, 84017],
+    "gi_achievement_counts": {
+      "84017": 213
+    },
+    "gi_off": []
+  },
+  "noCounts": {
+    "format": "GOOD",
+    "version": 3,
+    "source": "contract-fixture",
+    "gi_player": {
+      "uid": 812345678
+    },
+    "gi_achievements": [80001, 80002],
+    "gi_off": []
+  },
+  "switchedOff": {
+    "format": "GOOD",
+    "version": 3,
+    "source": "contract-fixture",
+    "gi_player": {
+      "uid": 812345678
+    },
+    "gi_off": ["gi_achievements"]
+  }
+}

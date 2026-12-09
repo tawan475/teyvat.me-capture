@@ -242,6 +242,7 @@ const PLAYER_BATCHED: &[&str] = &["nickname", "signature", "profilePicture", "bi
 /// Fingerprints of an export's parts that no batch carries, by top-level
 /// key: what a final batch would leave behind
 /// (`crate::live::LiveSync::tick`). `gi_achievement_progress`,
+/// `gi_achievement_counts`,
 /// `gi_exploration`, `gi_teapot`, `gi_collections` without its quests (and
 /// with `monstersSeen` as its length, all the tracker keeps), `gi_wardrobe`
 /// without the teams, the `gi_player` members a batch cannot set (each as
@@ -1279,6 +1280,7 @@ mod tests {
             "weapons": [{ "key": "Dull Blade", "level": 1, "ascension": 0, "refinement": 1,
                           "location": "", "lock": false }],
             "gi_achievement_progress": { "84000": { "progress": 1, "total": 10 } },
+            "gi_achievement_counts": { "84001": 7 },
             "gi_exploration": { "offerings": { "1": 2 } },
             "gi_teapot": { "comfort": { "1": { "mansion": 100, "blocks": [] } } },
             "gi_collections": { "recipes": { "1": 2 }, "monstersSeen": [5, 6, 7],
@@ -1307,6 +1309,7 @@ mod tests {
             parts.0.keys().map(String::as_str).collect::<Vec<_>>(),
             [
                 "artifacts",
+                "gi_achievement_counts",
                 "gi_achievement_progress",
                 "gi_collections",
                 "gi_exploration",
@@ -1348,6 +1351,9 @@ mod tests {
                 &(|v: &mut Value| v["gi_achievement_progress"]["84000"]["progress"] = json!(2))
                     as &dyn Fn(&mut Value),
             ),
+            ("gi_achievement_counts", &|v: &mut Value| {
+                v["gi_achievement_counts"]["84001"] = json!(8)
+            }),
             ("gi_exploration", &|v: &mut Value| {
                 v["gi_exploration"]["offerings"]["1"] = json!(3)
             }),

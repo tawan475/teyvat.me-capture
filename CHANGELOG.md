@@ -2,6 +2,32 @@
 
 Each release's section is its GitHub release notes (`.github/workflows/release.yaml`).
 
+## 1.18.9
+
+- The export now has the count the game keeps for achievements you have
+  already finished (`gi_achievement_counts`), for example "213" on an
+  achievement whose goal was 60. It follows the Achievements switch in
+  Settings › Sharing, and goes with the uploads and files that happen
+  anyway.
+- Weekly Boss discounts, boss respawn times, Serenitea Pot comfort and
+  Hangout Events are read on accounts that have not done everything. A boss
+  still locked behind its quest or never defeated, a pot block with nothing
+  placed, or a Hangout chapter never started made the game's whole list
+  unreadable, so these never showed. A boss never defeated is up (`0` in
+  `respawns`); a locked one has no times.
+- Your name card, profile picture, birthday and signature no longer go
+  missing from files and uploads after you look at eight or more other
+  players' profiles in one session.
+- The events running (`gi_events`) keep all their events while you play. An
+  update for one event replaced the whole list, so the others were missing
+  until the next login.
+- Outfits, wind gliders, trails and saved teams no longer go missing from
+  the wardrobe partway through a session, leaving the weapon skins alone. A
+  later message that lists a few characters carried no wardrobe and replaced
+  the one held.
+- Android: capture also works with the Chinese server's app and its Bilibili
+  edition. Open Genshin opens whichever one is installed.
+
 ## 1.18.8
 
 - Teyvat.me Capture can now tell teyvat.me which chests you saw and opened in your
