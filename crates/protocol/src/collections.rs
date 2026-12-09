@@ -1261,8 +1261,10 @@ pub fn matches_coop_notify(data: &[u8]) -> Option<BTreeMap<u32, HangoutChapter>>
                     rest.remove(at);
                 }
             }
+            // A chapter never started has no endings to tell its counts from
+            // its state, so its state is not read.
             let state = match rest.as_slice() {
-                [one] if *one <= 3 => Some(*one as u32),
+                [one] if *one <= 3 && !endings.is_empty() => Some(*one as u32),
                 _ => None,
             };
             let found = HangoutChapter {
@@ -2786,6 +2788,10 @@ mod tests {
         assert_eq!(found[&101_401].endings.len(), 5);
         assert!(found[&101_501].endings.is_empty());
         assert!(found[&101_501].pictures.is_empty());
+        // Its one small number could be a count as well as a state: not read.
+        let lone = b(9, &[v(1, 101_501), v(2, 2)].concat());
+        let found = matches_coop_notify(&[chapter(101_401, 3, 5, 5), lone].concat()).unwrap();
+        assert_eq!(found[&101_501].state, None);
         // Only chapters never started: something else.
         let none_played = [unstarted(101_501, 2, 5), unstarted(102_401, 1, 5)].concat();
         assert_eq!(matches_coop_notify(&none_played), None);
