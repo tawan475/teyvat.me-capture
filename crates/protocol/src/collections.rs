@@ -1189,6 +1189,11 @@ fn chapter_pairs(chapter: u64, values: &[Vec<u8>]) -> Option<BTreeMap<u32, u64>>
 /// whether it was seen, so the counts beside it need no reading; the chapter's
 /// state is the one small number left once those counts are set aside, and
 /// `None` when it cannot be.
+///
+/// A chapter never started comes with no lists at all, only its id, counts
+/// and at most a lone submessage (seen on a 7.2 login: 17 of 19 chapters). It is kept with no
+/// endings, as long as another chapter of the notify has its endings: without
+/// that, other messages of entries with a six-digit id pass too.
 pub fn matches_coop_notify(data: &[u8]) -> Option<BTreeMap<u32, HangoutChapter>> {
     let msg = parse(data)?;
     for values in msg.values() {
@@ -1228,8 +1233,12 @@ pub fn matches_coop_notify(data: &[u8]) -> Option<BTreeMap<u32, HangoutChapter>>
                 })
                 .collect();
             // Pictures hold 0/1 flags only; endings also 2 (claimed).
+            let no_endings = BTreeMap::new();
             let endings = match ending_lists.as_slice() {
                 [one] => *one,
+                // A chapter never started: no lists at all. Lists that are not
+                // the chapter's own still make it something else.
+                [] if chapter.other.values().all(|values| values.len() < 2) => &no_endings,
                 several => match several
                     .iter()
                     .filter(|list| list.values().any(|v| *v == 2))
@@ -1276,7 +1285,8 @@ pub fn matches_coop_notify(data: &[u8]) -> Option<BTreeMap<u32, HangoutChapter>>
             };
             out.insert(*id as u32, found).is_none()
         });
-        if ok && !out.is_empty() {
+        // At least one chapter with its endings: see above.
+        if ok && !out.is_empty() && out.values().any(|c| !c.endings.is_empty()) {
             return Some(out);
         }
     }
@@ -1371,6 +1381,12 @@ fn weekly_discounts(bytes: &[u8]) -> Option<WeeklyDiscounts> {
 /// list of spots), each spot holding one next-respawn time, a nested monster
 /// config with a monster id (`MONSTER_IDS`) and, on the weekly bosses, the
 /// week's resin discounts.
+///
+/// An account that has not done everything sends two kinds of entry with
+/// less (seen on a 7.2 login): a boss still locked behind its quest has no
+/// spots, and a spot never defeated has no time after 2020, its time being the
+/// respawn interval past 0 (1970). The first is kept with no times, the second
+/// reads as up (0); at least one spot of the list must have a real time.
 pub fn matches_investigation_monster_rsp(data: &[u8]) -> Option<BossList> {
     let msg = parse(data)?;
     for values in msg.values() {
@@ -1390,8 +1406,11 @@ pub fn matches_investigation_monster_rsp(data: &[u8]) -> Option<BossList> {
         let ok = monsters.iter().all(|monster| {
             let id = &monster.varints[&id_tag];
             let spot_lists: Vec<&Vec<Vec<u8>>> = monster.other.values().collect();
-            let [spots] = spot_lists.as_slice() else {
-                return false;
+            let spots: &[Vec<u8>] = match spot_lists.as_slice() {
+                [spots] => spots.as_slice(),
+                // A boss still locked behind its quest comes with no spots.
+                [] => &[],
+                _ => return false,
             };
             let mut times = Vec::new();
             for bytes in spots.iter() {
@@ -1404,8 +1423,11 @@ pub fn matches_investigation_monster_rsp(data: &[u8]) -> Option<BossList> {
                     .copied()
                     .filter(|v| EXPIRY.contains(v))
                     .collect();
-                let [at] = stamps.as_slice() else {
-                    return false;
+                let at = match stamps.as_slice() {
+                    [at] => *at,
+                    // Never defeated: the respawn interval past 0, so up.
+                    [] => 0,
+                    _ => return false,
                 };
                 if !spot.other.values().flatten().any(|b| monster_config(b)) {
                     return false;
@@ -1418,12 +1440,12 @@ pub fn matches_investigation_monster_rsp(data: &[u8]) -> Option<BossList> {
                 {
                     out.weekly = Some(found);
                 }
-                times.push(*at as u32);
+                times.push(at as u32);
             }
             times.sort_unstable();
             out.respawns.insert(*id as u32, times).is_none()
         });
-        if ok && !out.respawns.is_empty() {
+        if ok && !out.respawns.is_empty() && out.respawns.values().flatten().any(|t| *t > 0) {
             return Some(out);
         }
     }
@@ -1607,8 +1629,8 @@ pub struct HomeComfort {
 /// Recover the Serenitea Pot's comfort, by realm (module) id, from a
 /// `HomeComfortInfoNotify` payload, or `None` if it is not one: the one field
 /// is a list of realms, each a small realm id (1-64), the mansion's comfort
-/// (a number past 100) and one list of 1-10 block comforts, and nothing
-/// else. Each realm's comfort is at least one of its blocks' (the mansion sits
+/// (a number past 100) and one list of 1-10 block comforts, at least one of
+/// them past 100 (a block with nothing placed holds 0), and nothing else. Each realm's comfort is at least one of its blocks' (the mansion sits
 /// beside them), which other messages of a number and a short list don't
 /// show.
 pub fn matches_home_comfort_notify(data: &[u8]) -> Option<BTreeMap<u32, HomeComfort>> {
@@ -1629,7 +1651,8 @@ pub fn matches_home_comfort_notify(data: &[u8]) -> Option<BTreeMap<u32, HomeComf
         let blocks = realm.lists.values().next()?;
         if blocks.is_empty()
             || blocks.len() > 10
-            || blocks.iter().any(|v| *v > MAX_COMFORT || *v < 100)
+            || blocks.iter().any(|v| *v > MAX_COMFORT)
+            || blocks.iter().all(|v| *v < 100)
         {
             return None;
         }
@@ -2755,6 +2778,17 @@ mod tests {
         stray.extend(pair(6, 10_140_102, 10, 13, 1));
         let wrong = [chapter(101_401, 3, 1, 2), b(9, &stray)].concat();
         assert_eq!(matches_coop_notify(&wrong), None);
+        // A chapter never started (7.2): its id and counts, no lists.
+        let unstarted =
+            |id: u64, state: u64, total: u64| b(9, &[v(1, id), v(2, state), v(4, total)].concat());
+        let data = [chapter(101_401, 3, 5, 5), unstarted(101_501, 2, 5)].concat();
+        let found = matches_coop_notify(&data).unwrap();
+        assert_eq!(found[&101_401].endings.len(), 5);
+        assert!(found[&101_501].endings.is_empty());
+        assert!(found[&101_501].pictures.is_empty());
+        // Only chapters never started: something else.
+        let none_played = [unstarted(101_501, 2, 5), unstarted(102_401, 1, 5)].concat();
+        assert_eq!(matches_coop_notify(&none_played), None);
     }
 
     #[test]
@@ -2823,6 +2857,42 @@ mod tests {
         ]
         .concat();
         assert_eq!(matches_investigation_monster_rsp(&bare), None);
+    }
+
+    #[test]
+    fn locked_and_never_defeated_bosses_are_read() {
+        // 7.2, an account that has not done everything: a boss locked behind
+        // its quest has no spots, and a spot never defeated holds the respawn
+        // interval past 0 where the time goes.
+        let spot = |monster: u64, at: u64| {
+            let mut e = v(1, 90);
+            e.extend(v(3, at));
+            e.extend(v(9, 86_400));
+            e.extend(b(7, &[v(1, 3), v(2, monster), v(5, 133_220_051)].concat()));
+            b(6, &e)
+        };
+        let boss = |id: u64, spots: Vec<u8>| b(5, &[v(1, 1), v(2, id), spots].concat());
+        let data = [
+            boss(1, spot(20_010_801, 1_791_000_000)),
+            boss(33, Vec::new()),
+            boss(
+                105,
+                [spot(20_090_101, 72_000), spot(20_090_101, 1_791_000_100)].concat(),
+            ),
+            v(3, 0),
+        ]
+        .concat();
+        let found = matches_investigation_monster_rsp(&data).unwrap();
+        assert_eq!(found.respawns[&1], vec![1_791_000_000]);
+        assert_eq!(found.respawns[&33], Vec::<u32>::new());
+        assert_eq!(found.respawns[&105], vec![0, 1_791_000_100]);
+        // Not one real time in the list: something else.
+        let timeless = [
+            boss(1, spot(20_010_801, 72_000)),
+            boss(2, spot(20_010_801, 43_200)),
+        ]
+        .concat();
+        assert_eq!(matches_investigation_monster_rsp(&timeless), None);
     }
 
     #[test]
@@ -2911,6 +2981,9 @@ mod tests {
             None
         );
         assert_eq!(matches_home_comfort_notify(&realm(2, 3, &[13_470])), None);
+        // A block with nothing placed holds 0 (7.2).
+        let found = matches_home_comfort_notify(&realm(3, 12_000, &[6_000, 1_000, 2_000, 0]));
+        assert_eq!(found.unwrap()[&3].blocks, vec![6_000, 1_000, 2_000, 0]);
     }
 
     #[test]
