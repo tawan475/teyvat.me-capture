@@ -1136,7 +1136,8 @@ pub struct GiTasks {
     pub sign_ins: Option<BTreeMap<u32, GiSignIn>>,
     /// When each boss and elite of the Adventurer Handbook respawns, by its
     /// Handbook id (`InvestigationMonsterConfigData`): one time per spot, unix
-    /// seconds, ascending; a time already past means it is up.
+    /// seconds, ascending; a time already past means it is up (0: never
+    /// defeated). No times: the boss is still locked behind its quest.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub respawns: Option<BTreeMap<u32, Vec<u32>>>,
     /// The Original Resin spent today (Capture 1.16.0).

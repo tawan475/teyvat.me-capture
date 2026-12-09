@@ -326,7 +326,8 @@ export interface GiTasks {
   arRewards?: number[]
   /**
    * [shipped] When each boss and elite of the Adventurer Handbook respawns, by its Handbook id
-   * (InvestigationMonsterConfigData): one time per spot, ascending; a time already past = up now.
+   * (InvestigationMonsterConfigData): one time per spot, ascending; a time already past = up now
+   * (0: never defeated). No times: the boss is still locked behind its quest.
    */
   respawns?: Record<IdKey, UnixSeconds[]>
   /** [shipped] Login events' calendars by config id: days signed in, days claimed, last sign-in, open/close. */

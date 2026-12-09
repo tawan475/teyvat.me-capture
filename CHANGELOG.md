@@ -9,6 +9,12 @@ Each release's section is its GitHub release notes (`.github/workflows/release.y
   achievement whose goal was 60. It follows the Achievements switch in
   Settings › Sharing, and goes with the uploads and files that happen
   anyway.
+- Weekly Boss discounts, boss respawn times, Serenitea Pot comfort and
+  Hangout Events are read on accounts that have not done everything. A boss
+  still locked behind its quest or never defeated, a pot block with nothing
+  placed, or a Hangout chapter never started made the game's whole list
+  unreadable, so these never showed. A boss never defeated is up (`0` in
+  `respawns`); a locked one has no times.
 
 ## 1.18.8
 
