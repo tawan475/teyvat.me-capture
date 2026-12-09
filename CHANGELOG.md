@@ -25,6 +25,8 @@ Each release's section is its GitHub release notes (`.github/workflows/release.y
   the wardrobe partway through a session, leaving the weapon skins alone. A
   later message that lists a few characters carried no wardrobe and replaced
   the one held.
+- Android: capture also works with the Chinese server's app and its Bilibili
+  edition. Open Genshin opens whichever one is installed.
 
 ## 1.18.8
 

@@ -396,7 +396,7 @@ class MainActivity :
     }
 
     override fun forceStopGenshin() {
-        runCatching { startActivity(Links.gameAppInfo()) }
+        runCatching { startActivity(Links.gameAppInfo(this)) }
     }
 
     // -- navigation -----------------------------------------------------------

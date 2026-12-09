@@ -24,6 +24,9 @@
          also Open Genshin. -->
     <queries>
         <package android:name="com.miHoYo.GenshinImpact" />
+        <!-- The Chinese server's app and its Bilibili edition. -->
+        <package android:name="com.miHoYo.Yuanshen" />
+        <package android:name="com.miHoYo.ys.bilibili" />
         <!-- Custom Tabs for the links. -->
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />

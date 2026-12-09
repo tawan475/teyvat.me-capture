@@ -9,6 +9,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.drawable.Icon
@@ -36,7 +37,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
- * A VPN for the game alone: only [GAME_PACKAGE] is routed into the tunnel,
+ * A VPN for the game alone: only the installed [GAME_PACKAGES] are routed into the tunnel,
  * and the native forwarder sends its traffic on unchanged while copying the
  * game's KCP packets to the decoder (and, when Record capture is on, into a
  * pcap file in the app's files folder).
@@ -114,7 +115,21 @@ class GameVpnService : VpnService() {
             .addAddress("10.111.0.2", 32)
             .addRoute("0.0.0.0", 0)
             .addDnsServer(VIRTUAL_DNS)
-            .addAllowedApplication(GAME_PACKAGE)
+        // An app that is not installed cannot be named (it throws), and a
+        // tunnel with no allowed app would carry every app's traffic.
+        val games = GAME_PACKAGES.filter { game ->
+            try {
+                builder.addAllowedApplication(game)
+                true
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            }
+        }
+        if (games.isEmpty()) {
+            Log.e(TAG, "no supported game app is installed")
+            stopVpn()
+            return
+        }
         if (ipv6) builder.addAddress(TUN_IPV6, 128).addRoute("::", 0)
         if (network != null) builder.setUnderlyingNetworks(arrayOf(network))
 
@@ -142,7 +157,7 @@ class GameVpnService : VpnService() {
         app.capture.setVpn(VpnState.On)
         NativeBridge.note("info", getString(R.string.event_started, gameDataLabel(app.capture.summary.value)))
         followCapture()
-        Log.i(TAG, "VPN up for $GAME_PACKAGE, ipv6=$ipv6, resolvers=$resolvers, recording=${pcap.isNotEmpty()}")
+        Log.i(TAG, "VPN up for $games, ipv6=$ipv6, resolvers=$resolvers, recording=${pcap.isNotEmpty()}")
     }
 
     /** Keeps the notification on the home screen's state while capture runs. */
@@ -247,7 +262,7 @@ class GameVpnService : VpnService() {
                     )
                 }
                 Action.ForceStop -> getString(R.string.home_force_stop) to PendingIntent.getActivity(
-                    this, 4, Links.gameAppInfo(), PendingIntent.FLAG_IMMUTABLE,
+                    this, 4, Links.gameAppInfo(this), PendingIntent.FLAG_IMMUTABLE,
                 )
             }
             builder.addAction(Notification.Action.Builder(null as Icon?, label, intent).build())
@@ -327,7 +342,15 @@ class GameVpnService : VpnService() {
     }
 
     companion object {
-        const val GAME_PACKAGE = "com.miHoYo.GenshinImpact"
+        /**
+         * The game's apps, the one opened first when several are installed
+         * first: the global app, the Chinese server's, its Bilibili edition.
+         */
+        val GAME_PACKAGES = listOf(
+            "com.miHoYo.GenshinImpact",
+            "com.miHoYo.Yuanshen",
+            "com.miHoYo.ys.bilibili",
+        )
         const val ACTION_STOP = "me.teyvat.app.STOP"
         /** The forwarder's virtual resolver (`VIRTUAL_DNS` in android/native). */
         private const val VIRTUAL_DNS = "10.111.0.53"
