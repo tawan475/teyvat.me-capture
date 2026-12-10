@@ -859,18 +859,20 @@ pub extern "system" fn Java_me_teyvat_app_NativeBridge_liveNextTick(
         .unwrap_or(-1)
 }
 
-/// `NativeBridge.liveTick(live, finalBatch)`: `"S<ticket>\n<GOOD JSON>"` (a snapshot),
-/// `"B\n<delta JSON>"` (a batch for `/irminsul/changes`), `"A\n<attach JSON>"`
-/// (the endgame parts for `/irminsul/attach`), or null.
+/// `NativeBridge.liveTick(live, finalBatch, chestSends)`: `"S<ticket>\n<GOOD JSON>"`
+/// (a snapshot), `"B\n<delta JSON>"` (a batch for `/irminsul/changes`),
+/// `"A\n<attach JSON>"` (the endgame parts for `/irminsul/attach`),
+/// `"C<stamp>\n<chests JSON>"` (opened chests for `/irminsul/chests`), or null.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_me_teyvat_app_NativeBridge_liveTick(
     env: JNIEnv,
     _class: JClass,
     live: jboolean,
     final_batch: jboolean,
+    chest_sends: jboolean,
 ) -> jstring {
     let action = decoder::get()
-        .live_tick(live != 0, final_batch != 0)
+        .live_tick(live != 0, final_batch != 0, chest_sends != 0)
         .unwrap_or_else(|e| {
             log::error!("live sync: {e:#}");
             None
@@ -919,6 +921,20 @@ pub extern "system" fn Java_me_teyvat_app_NativeBridge_attachAnswered(
     status: jint,
 ) {
     decoder::get().attach_answered(status);
+}
+
+/// `NativeBridge.chestsAnswered(status, coded, stamp)`: the chest send
+/// finished (status 0: no answer, -1: signed out); `coded`: the error had a
+/// code of the tracker's; `stamp` is the one `liveTick` gave.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_me_teyvat_app_NativeBridge_chestsAnswered(
+    _env: JNIEnv,
+    _class: JClass,
+    status: jint,
+    coded: jboolean,
+    stamp: jni::sys::jlong,
+) {
+    decoder::get().chests_answered(status, coded != 0, u64::try_from(stamp).unwrap_or(0));
 }
 
 /// `NativeBridge.setSharing(off, routesByUid)`: the parts tracker uploads

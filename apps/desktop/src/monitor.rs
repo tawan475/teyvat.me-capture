@@ -37,10 +37,11 @@ use crate::game_watch::{self, GameStatus, GameWatch, SystemProcessDetector};
 use crate::i18n::{tr, trf};
 use crate::link::{Alerts, AlertsAnswer, Command, Heartbeat, PresenceOutcome, PresenceState};
 use crate::live::{
-    Action, AttachAnswer, AttachRequest, BatchAnswer, ImportAnswer, LiveSync, Reason,
+    Action, AttachAnswer, AttachRequest, BatchAnswer, ChestsAnswer, ChestsRequest, ImportAnswer,
+    LiveSync, Reason,
 };
 use crate::player_data::{
-    ExportReport, ExportSettings, LOGIN_COMPLETE_QUIET_MS, LoginParts, PlayerData,
+    ChestNews, ExportReport, ExportSettings, LOGIN_COMPLETE_QUIET_MS, LoginParts, PlayerData,
 };
 use crate::signin::{AuthStatus, TrackerAuth, UploadCredential};
 use crate::{AppState, DataUpdated, Message, State};
@@ -314,6 +315,9 @@ enum LiveEvent {
     Batch(BatchAnswer),
     /// The attach in flight was answered.
     Attach(AttachAnswer),
+    /// The chest send in flight was answered; it held the chests up to
+    /// this stamp (`ChestNews::News`).
+    Chests(ChestsAnswer, u64),
 }
 
 /// Whole-request timeout for one batch of live changes.
@@ -372,6 +376,10 @@ pub(crate) fn changes_url(base_url: &str) -> String {
 
 fn attach_url(base_url: &str) -> String {
     format!("{}/irminsul/attach", base_url.trim_end_matches('/'))
+}
+
+fn chests_url(base_url: &str) -> String {
+    format!("{}/irminsul/chests", base_url.trim_end_matches('/'))
 }
 
 /// The three timestamps that identify one snapshot of captured data.
@@ -2048,6 +2056,10 @@ impl Monitor {
         if applied.chests {
             self.live.note_chests_change();
         }
+        // An opened chest goes at once where the tracker takes chest sends.
+        if applied.chest_opened {
+            self.live.note_chest_opened();
+        }
         if !applied.any() {
             return;
         }
@@ -2679,6 +2691,8 @@ impl Monitor {
         let now = now_ms();
         let player_data = &self.player_data;
         let final_batch = final_batches(&state.tracker_api_url);
+        self.live
+            .set_chest_sends(chest_sends(&state.tracker_api_url));
         let action = self.live.tick(live_enabled(&state), final_batch, now, || {
             let (good, _, keyed) = player_data.live_export(now);
             Some((good, keyed))
@@ -2710,7 +2724,49 @@ impl Monitor {
                     _ => self.live.attach_answered(AttachAnswer::Dropped, now),
                 }
             }
+            Action::Chests { session } => match self.player_data.chest_news(now / 1000) {
+                ChestNews::News(gi_chests, upto) => {
+                    let request = ChestsRequest {
+                        v: 1,
+                        uid: self.player_data.attach_uid(),
+                        session,
+                        gi_chests,
+                    };
+                    self.spawn_chests(&state, credential, request, upto);
+                }
+                ChestNews::Held => self.live.chests_held(false, now),
+                ChestNews::Nothing => self.live.chests_held(true, now),
+            },
         }
+    }
+
+    /// POST the chests seen or opened since the last stored chest send.
+    fn spawn_chests(
+        &self,
+        state: &crate::app::SavedAppState,
+        credential: UploadCredential,
+        request: ChestsRequest,
+        upto: u64,
+    ) {
+        tracing::info!(
+            seen = request.gi_chests.seen.as_ref().map_or(0, Vec::len),
+            opened = request.gi_chests.opened.as_ref().map_or(0, Vec::len),
+            "live sync: sending chests"
+        );
+        let client = self.http.clone();
+        let auth = self.tracker_auth.clone();
+        let live_tx = self.live_tx.clone();
+        let ctx = self.ctx.clone();
+        let api = state.tracker_api_url.clone();
+        tokio::spawn(async move {
+            let answer = send_chests(&client, &auth, &api, credential, &request).await;
+            match answer {
+                ChestsAnswer::Stored => tracing::info!("live sync: chests stored"),
+                other => tracing::warn!(answer = ?other, "live sync: chests not stored"),
+            }
+            let _ = live_tx.send(LiveEvent::Chests(answer, upto));
+            ctx.request_repaint();
+        });
     }
 
     /// POST the endgame parts for this login's newest snapshot.
@@ -2855,6 +2911,12 @@ impl Monitor {
             }
             LiveEvent::Batch(answer) => self.live.batch_answered(answer, now),
             LiveEvent::Attach(answer) => self.live.attach_answered(answer, now),
+            LiveEvent::Chests(answer, upto) => {
+                if answer == ChestsAnswer::Stored {
+                    self.player_data.chests_sent(upto);
+                }
+                self.live.chests_answered(answer, now);
+            }
         }
     }
 }
@@ -3206,6 +3268,82 @@ async fn send_attach(
     }
 }
 
+/// Send one chest send with an import key, and read the answer.
+pub(crate) async fn send_chests_with_key(
+    client: &reqwest::Client,
+    api: &str,
+    key: &str,
+    request: &ChestsRequest,
+) -> ChestsAnswer {
+    let response = client
+        .post(chests_url(api))
+        .timeout(LIVE_BATCH_TIMEOUT)
+        .header("x-import-key", key)
+        .json(request)
+        .send()
+        .await;
+    match response {
+        Ok(response) => {
+            let status = response.status().as_u16();
+            if (200..300).contains(&status) {
+                return ChestsAnswer::Stored;
+            }
+            let body = response.text().await.unwrap_or_default();
+            let answer = ChestsAnswer::of(status, ChestsAnswer::is_coded(&body));
+            {
+                tracing::warn!(
+                    status,
+                    body = body.chars().take(200).collect::<String>(),
+                    "live sync: chests refused"
+                );
+            }
+            answer
+        }
+        Err(e) => {
+            tracing::warn!("live sync: chests request failed: {}", e.without_url());
+            ChestsAnswer::Retry
+        }
+    }
+}
+
+/// Send one chest send with the upload credential, and read the answer.
+async fn send_chests(
+    client: &reqwest::Client,
+    auth: &TrackerAuth,
+    api: &str,
+    credential: UploadCredential,
+    request: &ChestsRequest,
+) -> ChestsAnswer {
+    match credential {
+        UploadCredential::ImportKey { key, .. } => {
+            send_chests_with_key(client, api, &key, request).await
+        }
+        UploadCredential::SignedIn { base } => auth
+            .send_signed_in(client, &base, |token| {
+                client
+                    .post(chests_url(&base))
+                    .timeout(LIVE_BATCH_TIMEOUT)
+                    .bearer_auth(token)
+                    .json(request)
+            })
+            .await
+            .map_or_else(
+                |error| match error {
+                    crate::signin::AuthError::Http { status, body } => {
+                        ChestsAnswer::of(status.as_u16(), ChestsAnswer::is_coded(&body))
+                    }
+                    crate::signin::AuthError::SignedOut => ChestsAnswer::Dropped,
+                    crate::signin::AuthError::Network(_) => ChestsAnswer::Retry,
+                    other => {
+                        tracing::warn!("live sync: chests not sent: {other}");
+                        ChestsAnswer::Retry
+                    }
+                },
+                |_| ChestsAnswer::Stored,
+            ),
+    }
+}
+
 /// Send one batch with the upload credential, and read the answer.
 async fn send_live_batch(
     client: &reqwest::Client,
@@ -3403,6 +3541,11 @@ static GZIP_UPLOADS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// until a tracker says so, a login ends on its logout snapshot.
 static FINAL_BATCHES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// The trackers (by origin) that said they take chest sends
+/// (`upload.liveChests`), learned like [`GZIP_UPLOADS`]: until a tracker
+/// says so, the chests reach it only in snapshots.
+static CHEST_SENDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 fn tracker_origin(url: &str) -> Option<String> {
     let url = reqwest::Url::parse(url.trim()).ok()?;
     Some(url.origin().ascii_serialization())
@@ -3420,6 +3563,7 @@ pub(crate) fn note_upload_options(url: &str, body: &str) {
     for (held, says) in [
         (&GZIP_UPLOADS, crate::live::accepts_gzip(&answer)),
         (&FINAL_BATCHES, crate::live::accepts_final_batch(&answer)),
+        (&CHEST_SENDS, crate::live::accepts_chest_sends(&answer)),
     ] {
         let Ok(mut held) = held.lock() else {
             continue;
@@ -3440,6 +3584,15 @@ pub(crate) fn final_batches(url: &str) -> bool {
     FINAL_BATCHES
         .lock()
         .is_ok_and(|held| held.contains(&origin))
+}
+
+/// Whether an opened chest is sent to the tracker at `url` at once
+/// ([`crate::live::LiveSync::note_chest_opened`]).
+pub(crate) fn chest_sends(url: &str) -> bool {
+    let Some(origin) = tracker_origin(url) else {
+        return false;
+    };
+    CHEST_SENDS.lock().is_ok_and(|held| held.contains(&origin))
 }
 
 /// Whether a stored batch of `changes` changes is worth the routine toast:

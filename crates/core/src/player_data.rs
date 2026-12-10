@@ -25,6 +25,7 @@ use crate::good::{self, fake_uninitialized_4th_line};
 
 mod avatar_change;
 mod chests;
+pub use chests::{ChestNews, WORLD_SETTLE_SECS};
 mod collections;
 
 pub use collections::{CollectionPart, LoneList};
@@ -8646,6 +8647,84 @@ mod tests {
         assert_eq!(opened.len(), chests::MAX_OPENED);
         assert_eq!(opened[0][2], 6, "the oldest openings dropped");
         assert_eq!(opened[0][7], 1_796_000_006u64);
+    }
+
+    /// The chest send: what the tracker has not stored yet, and nothing
+    /// that may still turn out to be another player's world's.
+    #[test]
+    fn chest_news_is_what_the_tracker_has_not_stored() {
+        const T: u64 = 1_796_000_000;
+        let news = |data: &PlayerData, now: u64| match data.chest_news(now) {
+            ChestNews::News(chests, upto) => (serde_json::to_value(&chests).unwrap(), upto),
+            other => panic!("expected news, got {other:?}"),
+        };
+        let mut data = chest_data();
+        assert_eq!(data.chest_news(T), ChestNews::Nothing);
+        data.note_scene_entered(3);
+        data.note_gadgets(&[
+            sighting(70_211_001, 133_001_005, 5001, 0),
+            sighting(70_211_012, 133_001_005, 5002, 0),
+        ]);
+        // Whose world this is has not been said at all yet.
+        assert_eq!(data.chest_news(T + 60), ChestNews::Held);
+        ask_world(&mut data, 812_345_678);
+        let (first, upto) = news(&data, T);
+        assert_eq!(first["seen"].as_array().unwrap().len(), 2);
+        assert!(first.get("opened").is_none());
+        // A send that failed changes nothing: the same news again.
+        assert_eq!(news(&data, T).0, first);
+        data.chests_sent(upto);
+        assert_eq!(data.chest_news(T), ChestNews::Nothing);
+        // The same chests appearing again as they were are no news.
+        data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]);
+        assert_eq!(data.chest_news(T), ChestNews::Nothing);
+        // An opening: only that chest, in the snapshot's own shape.
+        assert!(data.note_chest_opening(opening(133_001_005, 5001, 3)));
+        let (second, upto) = news(&data, T);
+        assert!(second.get("seen").is_none());
+        assert_eq!(second["opened"], chests_of(&data)["opened"]);
+        // Another opening before the answer: the next send carries both
+        // (the first was never acknowledged), then nothing.
+        assert!(data.note_chest_opening(opening(133_001_005, 5002, 3)));
+        let (third, later) = news(&data, T);
+        assert_eq!(third["opened"].as_array().unwrap().len(), 2);
+        data.chests_sent(upto);
+        let (fourth, _) = news(&data, T);
+        assert_eq!(fourth["opened"].as_array().unwrap().len(), 1);
+        assert_eq!(fourth["opened"][0][2], 5002);
+        data.chests_sent(later);
+        assert_eq!(data.chest_news(T), ChestNews::Nothing);
+        // The whole lists still ride on the snapshot.
+        assert_eq!(chests_of(&data)["opened"].as_array().unwrap().len(), 2);
+
+        // A teleport in the same world brings no scene request: the chests
+        // are held only for the settle time after the scene enter.
+        data.note_scene_entered(3);
+        data.note_gadgets(&[sighting(70_211_001, 133_001_007, 7001, 0)]);
+        assert_eq!(data.chest_news(T + WORLD_SETTLE_SECS - 1), ChestNews::Held);
+        assert_eq!(news(&data, T + WORLD_SETTLE_SECS).0["seen"][0][2], 7001);
+        // A scene request naming the owner ends the wait at once.
+        ask_world(&mut data, 812_345_678);
+        let (_, upto) = news(&data, T + 1);
+        data.chests_sent(upto);
+
+        // Joining a host: what its world showed before the requests named
+        // it is held, then undone, and never sent.
+        data.note_scene_entered(3);
+        data.note_gadgets(&[sighting(70_211_001, 133_001_009, 9001, 0)]);
+        assert_eq!(data.chest_news(T + 3), ChestNews::Held);
+        ask_world(&mut data, 811_111_111);
+        assert_eq!(data.chest_news(T + 3), ChestNews::Held);
+        assert_eq!(data.chest_news(T + 600), ChestNews::Held);
+        // Home again: nothing of the host's world is news.
+        data.note_scene_entered(3);
+        ask_world(&mut data, 812_345_678);
+        assert_eq!(data.chest_news(T + 700), ChestNews::Nothing);
+
+        // The switch off: nothing goes.
+        data.note_gadgets(&[sighting(70_211_001, 133_001_010, 10_001, 0)]);
+        share_chests(&mut data, false);
+        assert!(!matches!(data.chest_news(T + 800), ChestNews::News(..)));
     }
 
     #[test]

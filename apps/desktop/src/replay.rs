@@ -45,7 +45,8 @@ use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::good::Good;
 use crate::live::{
-    Action, AttachAnswer, AttachRequest, BatchAnswer, ImportAnswer, LiveSync, Reason,
+    Action, AttachAnswer, AttachRequest, BatchAnswer, ChestsAnswer, ChestsRequest, ImportAnswer,
+    LiveSync, Reason,
 };
 use crate::monitor::{
     self, AppliedData, DataReplacement, DataVerdict, KeyReport, SnifferEvent, SnifferStats,
@@ -321,6 +322,11 @@ pub(crate) trait StandInTracker {
     fn batch(&mut self, delta: &crate::delta::GoodDelta) -> BatchAnswer;
     /// The endgame parts for this login's snapshot (`/irminsul/attach`).
     fn attach(&mut self, request: &AttachRequest) -> AttachAnswer;
+    /// A chest send (`/irminsul/chests`).
+    fn chests(&mut self, request: &ChestsRequest) -> ChestsAnswer;
+    /// Whether its answers carry `upload.liveChests`
+    /// ([`crate::live::accepts_chest_sends`]).
+    fn chest_sends(&self) -> bool;
     /// Whether its answers carry `upload.finalBatch`
     /// ([`crate::live::accepts_final_batch`]).
     fn final_batch(&self) -> bool;
@@ -355,6 +361,14 @@ impl StandInTracker for StoreEverything {
         AttachAnswer::Stored
     }
 
+    fn chests(&mut self, _: &ChestsRequest) -> ChestsAnswer {
+        ChestsAnswer::Stored
+    }
+
+    fn chest_sends(&self) -> bool {
+        true
+    }
+
     fn final_batch(&self) -> bool {
         self.final_batch
     }
@@ -375,6 +389,8 @@ struct JournalSim {
     states: u64,
     /// Logins that ended on a final batch, and on a logout snapshot.
     final_batch_ends: u64,
+    /// Chest sends made (`/irminsul/chests`).
+    chest_sends: u64,
     logout_snapshots: u64,
     /// The parts that kept a logout snapshot although the tracker takes
     /// final batches, with how often (`LiveSync::logout_snapshot_kept`).
@@ -398,6 +414,7 @@ impl JournalSim {
             changes: 0,
             states: 0,
             final_batch_ends: 0,
+            chest_sends: 0,
             logout_snapshots: 0,
             kept_by: BTreeMap::new(),
             error: None,
@@ -477,7 +494,7 @@ impl JournalSim {
     }
 
     /// Run the sender up to `now_ms`.
-    fn advance(&mut self, now_ms: u64, player_data: &PlayerData) {
+    fn advance(&mut self, now_ms: u64, player_data: &mut PlayerData) {
         self.now_ms = self.now_ms.max(now_ms);
         let now = self.now_ms;
         // The monitor sends nothing while a login is caught halfway.
@@ -491,6 +508,7 @@ impl JournalSim {
             }
         }
         let final_batch = self.tracker.final_batch();
+        self.live.set_chest_sends(self.tracker.chest_sends());
         // A handful at most per frame: each step sends or settles something.
         for _ in 0..16 {
             if !self
@@ -548,6 +566,31 @@ impl JournalSim {
                     };
                     self.live.attach_answered(answer, now);
                 }
+                Action::Chests { session } => match player_data.chest_news(now / 1000) {
+                    crate::player_data::ChestNews::News(gi_chests, upto) => {
+                        let request = ChestsRequest {
+                            v: 1,
+                            uid: player_data.attach_uid(),
+                            session,
+                            gi_chests,
+                        };
+                        let answer = self.tracker.chests(&request);
+                        tracing::info!(
+                            ?answer,
+                            seen = request.gi_chests.seen.as_ref().map_or(0, Vec::len),
+                            opened = request.gi_chests.opened.as_ref().map_or(0, Vec::len),
+                            at = %when(Some(now.saturating_mul(1_000_000))),
+                            "chests: sent"
+                        );
+                        self.chest_sends += 1;
+                        if answer == ChestsAnswer::Stored {
+                            player_data.chests_sent(upto);
+                        }
+                        self.live.chests_answered(answer, now);
+                    }
+                    crate::player_data::ChestNews::Held => self.live.chests_held(false, now),
+                    crate::player_data::ChestNews::Nothing => self.live.chests_held(true, now),
+                },
             }
         }
     }
@@ -774,7 +817,7 @@ impl Replay {
                 if let Some(journal) = &mut self.journal {
                     journal.live.note_connection_ended();
                     if let Some(ns) = at {
-                        journal.advance(ns / 1_000_000, &self.player_data);
+                        journal.advance(ns / 1_000_000, &mut self.player_data);
                     }
                 }
                 let news = self.replacement.connection_reset();
@@ -984,6 +1027,11 @@ impl Replay {
         {
             journal.live.note_chests_change();
         }
+        if applied.chest_opened
+            && let Some(journal) = &mut self.journal
+        {
+            journal.live.note_chest_opened();
+        }
         if applied.any()
             && let Some(journal) = &mut self.journal
         {
@@ -1152,7 +1200,7 @@ impl Replay {
 
     fn advance_journal(&mut self, now_ms: u64) -> Result<()> {
         if let Some(journal) = &mut self.journal {
-            journal.advance(now_ms, &self.player_data);
+            journal.advance(now_ms, &mut self.player_data);
             if let Some(e) = journal.error.take() {
                 return Err(e);
             }
@@ -1172,10 +1220,10 @@ impl Replay {
         }
         // Whatever the automation was waiting on, and the sender after it.
         if let Some(at) = journal.automation_at {
-            journal.advance(at, &self.player_data);
+            journal.advance(at, &mut self.player_data);
         }
         let later = journal.now_ms + crate::live::LONE_CHANGE_MS;
-        journal.advance(later, &self.player_data);
+        journal.advance(later, &mut self.player_data);
         journal.checkpoint(&self.player_data);
         journal.out.flush()?;
         if let Some(e) = journal.error.take() {
@@ -1188,6 +1236,7 @@ impl Replay {
             states = journal.states,
             final_batch = journal.tracker.final_batch(),
             ended_by_final_batch = journal.final_batch_ends,
+            chest_sends = journal.chest_sends,
             ended_by_logout_snapshot = journal.logout_snapshots,
             logout_snapshot_kept_by = ?journal.kept_by,
             "journal replay summary"

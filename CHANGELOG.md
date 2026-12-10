@@ -2,6 +2,15 @@
 
 Each release's section is its GitHub release notes (`.github/workflows/release.yaml`).
 
+## 1.18.10
+
+- A chest you open is sent to the tracker at once, so the map marks it
+  opened and shows what it gave without waiting for the next snapshot
+  (login, logout or a manual send). It needs live sync on and the Chests
+  switch in Settings › Sharing on, and a tracker that takes it; nothing
+  changes for other trackers. Chests in another player's world are still
+  never recorded or sent.
+
 ## 1.18.9
 
 - The export now has the count the game keeps for achievements you have

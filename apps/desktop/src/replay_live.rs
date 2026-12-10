@@ -21,7 +21,9 @@ use anyhow::{Context, Result, bail};
 
 use crate::delta::GoodDelta;
 use crate::good::Good;
-use crate::live::{AttachAnswer, AttachRequest, BatchAnswer, ImportAnswer};
+use crate::live::{
+    AttachAnswer, AttachRequest, BatchAnswer, ChestsAnswer, ChestsRequest, ImportAnswer,
+};
 use crate::monitor;
 use crate::replay::{self, StandInTracker};
 
@@ -175,6 +177,19 @@ impl StandInTracker for LocalTracker {
             &self.key,
             request,
         ))
+    }
+
+    fn chests(&mut self, request: &ChestsRequest) -> ChestsAnswer {
+        self.runtime.block_on(monitor::send_chests_with_key(
+            &self.client,
+            &self.api,
+            &self.key,
+            request,
+        ))
+    }
+
+    fn chest_sends(&self) -> bool {
+        monitor::chest_sends(&self.api)
     }
 
     /// What the local tracker's own answers said (its verify-key and each
