@@ -100,8 +100,11 @@ object NativeBridge {
     /** When live sync next has something to do (Unix ms), or -1. */
     external fun liveNextTick(live: Boolean): Long
 
-    /** `"S<ticket>\n<GOOD JSON>"` (a snapshot), `"B\n<delta JSON>"` (a batch), `"A\n<attach JSON>"` (the endgame parts), or null. */
-    external fun liveTick(live: Boolean, finalBatch: Boolean): String?
+    /**
+     * `"S<ticket>\n<GOOD JSON>"` (a snapshot), `"B\n<delta JSON>"` (a batch), `"A\n<attach JSON>"` (the endgame parts),
+     * `"C<stamp>\n<chests JSON>"` (opened chests), or null.
+     */
+    external fun liveTick(live: Boolean, finalBatch: Boolean, chestSends: Boolean): String?
 
     /** A snapshot upload finished: the tracker's answer, or null when it failed. */
     external fun snapshotAnswered(ticket: Long, body: String?)
@@ -111,6 +114,12 @@ object NativeBridge {
 
     /** An attach (`/irminsul/attach`) finished: its HTTP status (0: no answer, -1: signed out). */
     external fun attachAnswered(status: Int)
+
+    /**
+     * A chest send (`/irminsul/chests`) finished: its HTTP status (0: no answer, -1: signed out), whether the error
+     * carried a code of the tracker's (a 404 without one is a tracker with no such route), and the stamp `liveTick` gave.
+     */
+    external fun chestsAnswered(status: Int, coded: Boolean, stamp: Long)
 
     /**
      * Whether a presence heartbeat for [state] (`stopped`, `running`,

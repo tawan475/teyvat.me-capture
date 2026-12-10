@@ -212,6 +212,10 @@ pub struct LiveHandover {
     /// absent from an older Capture, which held no chests: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chests_unacked: Option<bool>,
+    /// An opened chest waits for its chest send
+    /// ([`LiveSync::note_chest_opened`]); absent from an older Capture: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chest_send_wanted: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -243,7 +247,77 @@ pub enum Action {
     Attach {
         session: String,
     },
+    /// POST the chests the tracker has not stored to `/irminsul/chests`,
+    /// under this login (`session`): see [`LiveSync::note_chest_opened`].
+    /// The app answers with [`LiveSync::chests_held`] when there is nothing
+    /// to send yet, else [`LiveSync::chests_answered`].
+    Chests {
+        session: String,
+    },
 }
+
+/// The chest send (`POST /irminsul/chests`, Capture 1.18.10): the chests
+/// seen or opened since the last one the tracker stored, in the snapshot's
+/// own `gi_chests` shape, sent as soon as a chest is opened so the map
+/// shows it without waiting for the next snapshot. Not part of the journal:
+/// no base, no seq. The snapshots still carry the whole lists.
+#[derive(Clone, Debug, Serialize)]
+pub struct ChestsRequest {
+    pub v: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<u32>,
+    pub session: String,
+    pub gi_chests: crate::good::GiChests,
+}
+
+/// The tracker's answer to a chest send, as far as live sync cares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChestsAnswer {
+    /// Stored, or already there.
+    Stored,
+    /// Rate limited, a server error, no connection: send again after a
+    /// wait, with whatever has been opened since.
+    Retry,
+    /// 404 or 405 without an error code of the tracker's: it has no such
+    /// route. No more chest sends from this run.
+    Unsupported,
+    /// Anything else (400, 401, 403, 409, 413, 422, and a 404 with the
+    /// tracker's own code, `no_account`: the UID has no account until its
+    /// first snapshot): dropped; the entries stay news for the next send,
+    /// and the next snapshot carries the chests.
+    Dropped,
+}
+
+impl ChestsAnswer {
+    /// `status` 0 = the request never got an answer. `coded`: the answer
+    /// was the tracker's own error ([`Self::is_coded`]), so the route
+    /// exists.
+    pub fn of(status: u16, coded: bool) -> Self {
+        match status {
+            200..=299 => Self::Stored,
+            0 | 429 | 500..=599 => Self::Retry,
+            404 | 405 if !coded => Self::Unsupported,
+            _ => Self::Dropped,
+        }
+    }
+
+    /// Whether an error body carries a code of the tracker's API
+    /// (`{"error": {"code": "…"}}` or `{"code": "…"}`).
+    pub fn is_coded(body: &str) -> bool {
+        let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        [
+            value.get("error").and_then(|error| error.get("code")),
+            value.get("code"),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|code| code.as_str().is_some_and(|code| !code.is_empty()))
+    }
+}
+
+/// How long a chest send waits when the chests are held back (whose world
+/// this is has not been said yet) before looking again.
+pub const CHESTS_HELD_MS: u64 = 2_000;
 
 /// The attach request (`POST /irminsul/attach`, Capture 1.17.21): the
 /// endgame parts the game sends only when a screen is opened, after the
@@ -333,6 +407,14 @@ pub fn accepts_gzip(answer: &serde_json::Value) -> bool {
 /// say so gets the logout snapshot, as every tracker did before.
 pub fn accepts_final_batch(answer: &serde_json::Value) -> bool {
     upload_option(answer, "finalBatch")
+}
+
+/// Whether a tracker answer says it takes chest sends
+/// (`POST /irminsul/chests`): `upload.liveChests`, read like
+/// [`accepts_gzip`]. A tracker that does not say so gets the chests only in
+/// snapshots, as every tracker did before.
+pub fn accepts_chest_sends(answer: &serde_json::Value) -> bool {
+    upload_option(answer, "liveChests")
 }
 
 /// `upload.<option>` is `true` in `answer` or its `data` wrapper.
@@ -473,6 +555,17 @@ pub struct LiveSync {
     /// Chests changes noted so far: a stored snapshot acknowledges them only
     /// if it held the state at or after the last one.
     chests_changes: u64,
+    /// The tracker's word for chest sends ([`Self::set_chest_sends`]).
+    chest_word: bool,
+    /// A chest was opened and no chest send carrying it was started since.
+    chest_send_wanted: bool,
+    /// A chest send in flight.
+    chest_flight: bool,
+    /// Not before this (held back, or a failed send backing off).
+    chest_retry_at_ms: u64,
+    chest_backoff_ms: u64,
+    /// The tracker answered that it has no chest route.
+    chest_sends_off: bool,
 }
 
 const DAY_MS: u64 = 86_400_000;
@@ -546,6 +639,76 @@ impl LiveSync {
         self.chests_changes += 1;
     }
 
+    /// The tracker's word for chest sends ([`accepts_chest_sends`]), as the
+    /// app last heard it. Without it no chest send ever goes.
+    pub fn set_chest_sends(&mut self, word: bool) {
+        self.chest_word = word;
+    }
+
+    /// A chest was opened in the player's own world. Where the tracker
+    /// takes chest sends, one goes at the next tick, with no spacing and no
+    /// batching (the user's call: an opened chest shows on the map at
+    /// once): the chests seen or opened since the last stored send. Seen
+    /// chests alone never start one. The snapshots carry the whole lists
+    /// regardless, so [`Self::note_chests_change`] still keeps the logout
+    /// snapshot.
+    pub fn note_chest_opened(&mut self) {
+        if self.login.is_some() {
+            self.chest_send_wanted = true;
+        }
+    }
+
+    /// Whether a chest send goes now: the tracker takes them, live sync is
+    /// on, one is wanted, none in flight, no snapshot due or in flight (it
+    /// carries the chests), no wait running.
+    fn chest_send_due(&self, live_enabled: bool, now_ms: u64) -> bool {
+        self.chest_send_wanted
+            && self.chest_word
+            && live_enabled
+            && !self.chest_sends_off
+            && !self.chest_flight
+            && self.wanted.is_none()
+            && self.snapshot_flight.is_none()
+            && now_ms >= self.chest_retry_at_ms
+    }
+
+    /// The app found nothing to send for [`Action::Chests`] yet (the chests
+    /// are held until the game says whose world this is): look again after
+    /// [`CHESTS_HELD_MS`]. `nothing`: there is no news at all, so the want
+    /// is over.
+    pub fn chests_held(&mut self, nothing: bool, now_ms: u64) {
+        self.chest_flight = false;
+        if nothing {
+            return;
+        }
+        self.chest_send_wanted = true;
+        self.chest_retry_at_ms = now_ms + CHESTS_HELD_MS;
+    }
+
+    /// The chest send finished.
+    pub fn chests_answered(&mut self, answer: ChestsAnswer, now_ms: u64) {
+        self.chest_flight = false;
+        match answer {
+            ChestsAnswer::Stored | ChestsAnswer::Dropped => {
+                self.chest_backoff_ms = 0;
+                self.chest_retry_at_ms = 0;
+            }
+            ChestsAnswer::Retry => {
+                self.chest_send_wanted = true;
+                self.chest_backoff_ms = if self.chest_backoff_ms == 0 {
+                    FIRST_BACKOFF_MS
+                } else {
+                    (self.chest_backoff_ms * 2).min(MAX_BACKOFF_MS)
+                };
+                self.chest_retry_at_ms = now_ms + self.chest_backoff_ms;
+            }
+            ChestsAnswer::Unsupported => {
+                self.chest_sends_off = true;
+                self.chest_send_wanted = false;
+            }
+        }
+    }
+
     /// The attach request finished.
     pub fn attach_answered(&mut self, answer: AttachAnswer, now_ms: u64) {
         self.attach_flight = false;
@@ -606,6 +769,7 @@ impl LiveSync {
             attach_wanted: self.attach_wanted,
             endgame_unacked: Some(self.endgame_unacked),
             chests_unacked: Some(self.chests_unacked),
+            chest_send_wanted: Some(self.chest_send_wanted || self.chest_flight),
         })
     }
 
@@ -642,6 +806,7 @@ impl LiveSync {
         self.attach_wanted = handover.attach_wanted;
         self.endgame_unacked = handover.endgame_unacked.unwrap_or(true);
         self.chests_unacked = handover.chests_unacked.unwrap_or(false);
+        self.chest_send_wanted = handover.chest_send_wanted.unwrap_or(false);
         true
     }
 
@@ -724,6 +889,9 @@ impl LiveSync {
         let Some(login) = self.login.take() else {
             return;
         };
+        // The logout snapshot carries the chests: no chest send for a login
+        // that is over.
+        self.chest_send_wanted = false;
         // Chests news counts as open: no batch carries it, so without the
         // logout snapshot it would be lost (contract rule 11).
         let journal_open = self.journal.as_ref().is_some_and(|journal| journal.seq > 0)
@@ -758,6 +926,7 @@ impl LiveSync {
         self.changing_ms = None;
         self.logout_login = None;
         self.attach_wanted = false;
+        self.chest_send_wanted = false;
         if self.wanted == Some(Reason::Logout) {
             self.wanted = None;
         }
@@ -953,6 +1122,15 @@ impl LiveSync {
         if self.attach_wanted && !self.attach_flight && self.wanted.is_none() {
             return Some(self.attach_retry_at_ms.max(now_ms));
         }
+        if self.chest_send_wanted
+            && self.chest_word
+            && live_enabled
+            && !self.chest_sends_off
+            && !self.chest_flight
+            && self.wanted.is_none()
+        {
+            return Some(self.chest_retry_at_ms.max(now_ms));
+        }
         if !live_enabled || !self.is_live(now_ms) || self.wanted.is_some() {
             return None;
         }
@@ -1037,6 +1215,15 @@ impl LiveSync {
             self.attach_flight = true;
             self.attach_endgame = self.endgame_changes;
             return Action::Attach {
+                session: login.session.clone(),
+            };
+        }
+        if self.chest_send_due(live_enabled, now_ms)
+            && let Some(login) = &self.login
+        {
+            self.chest_send_wanted = false;
+            self.chest_flight = true;
+            return Action::Chests {
                 session: login.session.clone(),
             };
         }
@@ -2487,6 +2674,147 @@ mod tests {
         assert_eq!(batch.seq, 2);
         live.batch_answered(BatchAnswer::Duplicate, 15_300);
         assert!(!live.is_live(15_300));
+    }
+
+    #[test]
+    fn an_opened_chest_is_sent_at_once_where_the_tracker_takes_it() {
+        let chests = |session: &str| Action::Chests {
+            session: session.to_string(),
+        };
+        // A tracker that never said `upload.liveChests`: nothing goes.
+        let mut live = live_at(0);
+        let session = live.handover().unwrap().session;
+        live.note_chests_change();
+        live.note_chest_opened();
+        assert_eq!(live.next_tick_ms(true, 1_000), None);
+        assert_eq!(
+            live.tick(true, false, 1_000, || panic!("no export")),
+            Action::Nothing
+        );
+        // Once it says so: at the very next tick, no spacing, no export.
+        live.set_chest_sends(true);
+        assert_eq!(live.next_tick_ms(true, 1_000), Some(1_000));
+        assert_eq!(
+            live.tick(true, false, 1_000, || panic!("no export")),
+            chests(&session)
+        );
+        // One at a time: a second opening waits for the answer, then goes.
+        live.note_chest_opened();
+        assert_eq!(live.next_tick_ms(true, 1_001), None);
+        assert_eq!(
+            live.tick(true, false, 1_001, || panic!("no export")),
+            Action::Nothing
+        );
+        live.chests_answered(ChestsAnswer::Stored, 1_200);
+        assert_eq!(
+            live.tick(true, false, 1_200, || panic!("no export")),
+            chests(&session)
+        );
+        live.chests_answered(ChestsAnswer::Stored, 1_300);
+        assert_eq!(live.next_tick_ms(true, 1_300), None);
+        // Seen chests alone start nothing.
+        live.note_chests_change();
+        assert_eq!(live.next_tick_ms(true, 1_400), None);
+
+        // Held (whose world this is has not been said): looked at again
+        // after a short wait; with no news at all the want is over.
+        live.note_chest_opened();
+        assert_eq!(
+            live.tick(true, false, 2_000, || panic!("no export")),
+            chests(&session)
+        );
+        live.chests_held(false, 2_000);
+        assert_eq!(live.next_tick_ms(true, 2_001), Some(2_000 + CHESTS_HELD_MS));
+        assert_eq!(
+            live.tick(true, false, 2_001, || panic!("no export")),
+            Action::Nothing
+        );
+        assert_eq!(
+            live.tick(true, false, 2_000 + CHESTS_HELD_MS, || panic!("no export")),
+            chests(&session)
+        );
+        live.chests_held(true, 4_000);
+        assert_eq!(live.next_tick_ms(true, 4_001), None);
+
+        // No answer: sent again after the backoff, which doubles.
+        live.note_chest_opened();
+        assert_eq!(
+            live.tick(true, false, 5_000, || panic!("no export")),
+            chests(&session)
+        );
+        live.chests_answered(ChestsAnswer::Retry, 5_100);
+        assert_eq!(
+            live.next_tick_ms(true, 5_200),
+            Some(5_100 + FIRST_BACKOFF_MS)
+        );
+        assert_eq!(
+            live.tick(true, false, 5_100 + FIRST_BACKOFF_MS, || panic!(
+                "no export"
+            )),
+            chests(&session)
+        );
+        live.chests_answered(ChestsAnswer::Dropped, 30_000);
+        assert_eq!(live.next_tick_ms(true, 30_000), None);
+
+        // Live sync switched off: no chest send (the snapshots carry them).
+        live.note_chest_opened();
+        assert_eq!(live.next_tick_ms(false, 31_000), None);
+        assert_eq!(
+            live.tick(false, false, 31_000, || panic!("no export")),
+            Action::Nothing
+        );
+        // The hand-over carries the want; the next process hears the
+        // tracker's word again before sending.
+        let mut next = LiveSync::new();
+        assert!(next.resume(live.handover().unwrap()));
+        assert_eq!(
+            next.tick(true, false, 32_000, || panic!("no export")),
+            Action::Nothing
+        );
+        next.set_chest_sends(true);
+        assert_eq!(
+            next.tick(true, false, 32_000, || panic!("no export")),
+            chests(&session)
+        );
+        // A tracker without the route: no more chest sends this run.
+        next.chests_answered(ChestsAnswer::Unsupported, 32_100);
+        next.note_chest_opened();
+        assert_eq!(next.next_tick_ms(true, 32_200), None);
+        assert_eq!(
+            next.tick(true, false, 32_200, || panic!("no export")),
+            Action::Nothing
+        );
+
+        // The login over: its logout snapshot carries the chests instead.
+        let mut live = live_at(0);
+        live.set_chest_sends(true);
+        live.note_chests_change();
+        live.note_chest_opened();
+        live.note_connection_ended();
+        assert_eq!(
+            live.tick(true, false, 1_000, || panic!("the snapshot builds its own")),
+            Action::Snapshot(Reason::Logout)
+        );
+        assert_eq!(ChestsAnswer::of(200, false), ChestsAnswer::Stored);
+        assert_eq!(ChestsAnswer::of(0, false), ChestsAnswer::Retry);
+        assert_eq!(ChestsAnswer::of(429, true), ChestsAnswer::Retry);
+        assert_eq!(ChestsAnswer::of(404, false), ChestsAnswer::Unsupported);
+        assert_eq!(ChestsAnswer::of(405, false), ChestsAnswer::Unsupported);
+        assert_eq!(ChestsAnswer::of(403, true), ChestsAnswer::Dropped);
+        // The tracker's own 404 (no account for the UID yet) is not an old
+        // tracker: later chest sends still go.
+        let no_account = r#"{"error":{"code":"no_account","message":"x"}}"#;
+        assert!(ChestsAnswer::is_coded(no_account));
+        assert!(ChestsAnswer::is_coded(r#"{"code":"no_account"}"#));
+        assert!(!ChestsAnswer::is_coded("<html>Not found</html>"));
+        assert!(!ChestsAnswer::is_coded(r#"{"error":"Not found"}"#));
+        assert_eq!(ChestsAnswer::of(404, true), ChestsAnswer::Dropped);
+        assert_eq!(ChestsAnswer::of(422, true), ChestsAnswer::Dropped);
+        let answer = serde_json::json!({"upload": {"gzip": true, "liveChests": true}});
+        assert!(accepts_chest_sends(&answer));
+        assert!(!accepts_chest_sends(
+            &serde_json::json!({"upload": {"gzip": true}})
+        ));
     }
 
     #[test]

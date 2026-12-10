@@ -256,6 +256,10 @@ pub struct AppliedData {
     /// sync (`LiveSync::note_chests_change`) so a logout snapshot is not
     /// skipped while it holds news.
     pub chests: bool,
+    /// A chest was opened: the apps tell live sync
+    /// (`LiveSync::note_chest_opened`), which sends it at once where the
+    /// tracker takes chest sends.
+    pub chest_opened: bool,
     /// The Theater's season state or the Stygian Onslaught records differ
     /// from what was held: data only a snapshot carries (the live delta has
     /// no path for `gi_endgame`), and the records come after the login's
@@ -291,6 +295,7 @@ impl AppliedData {
             routine: self.routine || other.routine,
             endgame: self.endgame || other.endgame,
             chests: self.chests || other.chests,
+            chest_opened: self.chest_opened || other.chest_opened,
             live_updates: self.live_updates + other.live_updates,
         }
     }
@@ -473,6 +478,7 @@ pub fn apply_commands(
                 if player_data.note_chest_opening(opening) {
                     tracing::info!("Found a chest opened");
                     applied.chests = true;
+                    applied.chest_opened = true;
                 }
             }
             CommandMatch::SceneEntered(scene) => {

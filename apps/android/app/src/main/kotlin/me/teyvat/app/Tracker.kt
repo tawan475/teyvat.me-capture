@@ -502,7 +502,8 @@ class Tracker(private val context: Context, private val prefs: Prefs, private va
         if (uploadingFlow.value || batchInFlight) return
         val next = NativeBridge.liveNextTick(live)
         if (next < 0 || System.currentTimeMillis() < next) return
-        val action = NativeBridge.liveTick(live, finalBatchApi == Links.trackerApi) ?: return
+        val action =
+            NativeBridge.liveTick(live, finalBatchApi == Links.trackerApi, chestSendsApi == Links.trackerApi) ?: return
         when {
             action.startsWith("S") -> {
                 val ticket = action.substring(1).substringBefore('\n').toLongOrNull() ?: return
@@ -510,6 +511,34 @@ class Tracker(private val context: Context, private val prefs: Prefs, private va
             }
             action.startsWith("B") -> sendBatch(action.substringAfter('\n'))
             action.startsWith("A") -> sendAttach(action.substringAfter('\n'))
+            action.startsWith("C") -> {
+                val stamp = action.substring(1).substringBefore('\n').toLongOrNull() ?: 0
+                sendChests(action.substringAfter('\n'), stamp)
+            }
+        }
+    }
+
+    /** POST the chests opened or seen since the last stored send to `/irminsul/chests` (the map shows them at once). */
+    private fun sendChests(request: String, stamp: Long) {
+        batchInFlight = true
+        scope.launch {
+            var coded = false
+            val status = withContext(Dispatchers.IO) {
+                try {
+                    withCredential { credential -> rawCall("POST", "${Links.trackerApi}/irminsul/chests", request, credential) }
+                    200
+                } catch (e: SignedOut) {
+                    -1
+                } catch (e: HttpError) {
+                    if (e.status == 401 && e.code == "session_revoked") forget(revoked = true)
+                    coded = !e.code.isNullOrEmpty()
+                    e.status
+                } catch (e: IOException) {
+                    0
+                }
+            }
+            batchInFlight = false
+            NativeBridge.chestsAnswered(status, coded, stamp)
         }
     }
 
@@ -828,10 +857,15 @@ class Tracker(private val context: Context, private val prefs: Prefs, private va
     @Volatile
     private var finalBatchApi: String? = null
 
-    /** Read `upload.gzip` and `upload.finalBatch` from a verify-key, whoami or import answer; the newest answer decides. */
+    /** The tracker address that said it takes chest sends (`upload.liveChests`), this run; until then chests go only in snapshots. */
+    @Volatile
+    private var chestSendsApi: String? = null
+
+    /** Read `upload.gzip`, `upload.finalBatch` and `upload.liveChests` from a verify-key, whoami or import answer; the newest answer decides. */
     private fun noteUploadOptions(answer: JSONObject) {
         gzipApi = if (acceptsGzip(answer)) Links.trackerApi else null
         finalBatchApi = if (acceptsFinalBatch(answer)) Links.trackerApi else null
+        chestSendsApi = if (acceptsChestSends(answer)) Links.trackerApi else null
     }
 
     // -- the refresh token, encrypted -----------------------------------------------
@@ -921,6 +955,10 @@ internal fun acceptsGzip(answer: JSONObject): Boolean = uploadOption(answer, "gz
 /** Whether a tracker answer says a login may end on a final batch (the desktop's `accepts_final_batch`). */
 internal fun acceptsFinalBatch(answer: JSONObject): Boolean =
     uploadOption(answer, "finalBatch", JSONObject::optJSONObject, JSONObject::opt)
+
+/** Whether a tracker answer says it takes chest sends (the desktop's `accepts_chest_sends`). */
+internal fun acceptsChestSends(answer: JSONObject): Boolean =
+    uploadOption(answer, "liveChests", JSONObject::optJSONObject, JSONObject::opt)
 
 /**
  * `upload.<option>` is `true` at the top of [answer] or in the old backend's `data` wrapper.

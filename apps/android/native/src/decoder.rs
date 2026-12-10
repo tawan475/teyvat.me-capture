@@ -26,9 +26,12 @@ use teyvatme_core::decode::{
 };
 use teyvatme_core::good::{GiAbyss, GiCommissions, GiRealm, GiResin, GiTasks, GiWeeklyBosses};
 use teyvatme_core::live::{
-    Action, AttachAnswer, AttachRequest, BatchAnswer, ImportAnswer, LiveSync, Reason,
+    Action, AttachAnswer, AttachRequest, BatchAnswer, ChestsAnswer, ChestsRequest, ImportAnswer,
+    LiveSync, Reason,
 };
-use teyvatme_core::player_data::{ExportSettings, LOGIN_COMPLETE_QUIET_MS, LoginParts, PlayerData};
+use teyvatme_core::player_data::{
+    ChestNews, ExportSettings, LOGIN_COMPLETE_QUIET_MS, LoginParts, PlayerData,
+};
 use teyvatme_core::recording;
 use teyvatme_core::wish::hub::{WishHub, take_wish_events};
 use teyvatme_game_data::AnimeGameData;
@@ -630,9 +633,16 @@ impl Decoder {
 
     /// What live sync sends now: a snapshot it asked for (`S`, a ticket and
     /// the GOOD JSON), a batch (`B` and the GOOD-X delta JSON) or an attach
-    /// (`A` and the request JSON, for `/irminsul/attach`). `final_batch`:
-    /// the tracker's answers carry `upload.finalBatch` (`Tracker.kt`).
-    pub fn live_tick(&self, live_enabled: bool, final_batch: bool) -> Result<Option<String>> {
+    /// (`A` and the request JSON, for `/irminsul/attach`) or a chest send
+    /// (`C`, the stamp to report back, and the request JSON, for
+    /// `/irminsul/chests`). `final_batch`, `chest_sends`: the tracker's
+    /// answers carry `upload.finalBatch`, `upload.liveChests` (`Tracker.kt`).
+    pub fn live_tick(
+        &self,
+        live_enabled: bool,
+        final_batch: bool,
+        chest_sends: bool,
+    ) -> Result<Option<String>> {
         let mut state = state_ready(&self.state);
         let Some(state) = state.as_mut() else {
             return Ok(None);
@@ -644,6 +654,7 @@ impl Decoder {
         let Some(data) = player_data.as_ref() else {
             return Ok(None);
         };
+        live.set_chest_sends(chest_sends);
         let action = live.tick(live_enabled, final_batch, now, || {
             let (good, _, keyed) = data.live_export(now);
             Some((good, keyed))
@@ -691,7 +702,53 @@ impl Decoder {
                     }
                 }
             }
+            Action::Chests { session } => match data.chest_news(now / 1000) {
+                ChestNews::News(gi_chests, upto) => {
+                    log::info!("live sync: sending chests");
+                    let request = ChestsRequest {
+                        v: 1,
+                        uid: data.attach_uid(),
+                        session,
+                        gi_chests,
+                    };
+                    match serde_json::to_string(&request) {
+                        Ok(json) => Some(format!("C{upto}\n{json}")),
+                        Err(error) => {
+                            // `tick` set the send's flight: answered here,
+                            // or no later one would ever go.
+                            live.chests_answered(ChestsAnswer::Dropped, now);
+                            return Err(error.into());
+                        }
+                    }
+                }
+                ChestNews::Held => {
+                    live.chests_held(false, now);
+                    None
+                }
+                ChestNews::Nothing => {
+                    live.chests_held(true, now);
+                    None
+                }
+            },
         })
+    }
+
+    /// The chest send finished: its HTTP status (0: no answer, -1: signed
+    /// out), whether the error carried a code of the tracker's, and the
+    /// stamp `live_tick` gave with it.
+    pub fn chests_answered(&self, status: i32, coded: bool, upto: u64) {
+        let answer = match u16::try_from(status) {
+            Ok(status) => ChestsAnswer::of(status, coded),
+            Err(_) => ChestsAnswer::Dropped,
+        };
+        log::info!("live sync: chests answer {answer:?}");
+        let mut state = self.state.lock().unwrap();
+        if answer == ChestsAnswer::Stored
+            && let Some(data) = state.player_data.as_mut()
+        {
+            data.chests_sent(upto);
+        }
+        state.live.chests_answered(answer, now_ms());
     }
 
     /// The attach request finished: its HTTP status (0: no answer, -1:
@@ -1004,6 +1061,10 @@ fn apply(
     // while they hold news (no batch carries them).
     if applied.chests {
         state.live.note_chests_change();
+    }
+    // An opened chest goes at once where the tracker takes chest sends.
+    if applied.chest_opened {
+        state.live.note_chest_opened();
     }
     if !applied.any() {
         return;

@@ -380,6 +380,9 @@ impl PlayerData {
             // The chests seen since the scene enter were this world's.
             self.chests_world_changed();
         }
+        if believed {
+            self.chests_world_confirmed();
+        }
     }
 
     /// Whether the world's exploration points are held.

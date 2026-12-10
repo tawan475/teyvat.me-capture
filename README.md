@@ -228,6 +228,10 @@ Some names keep irminsul's spelling on purpose, or must still be read in it:
   uploads only (never a saved or copied file), never in a live batch, and
   only with its Sharing switch on (`CHESTS_DEFAULT_ON`: on); the
   17th `gi_off` name. Types in [`docs/leyline.d.ts`](docs/leyline.d.ts).
+  From 1.18.10 (addition 2) an opened chest also goes at once in a chest
+  send, `POST /irminsul/chests` (`LeylineChests`), to a tracker that says
+  `upload.liveChests`: the entries new since the last stored send, outside
+  the live journal; the snapshots still carry the whole lists.
 
 </details>
 

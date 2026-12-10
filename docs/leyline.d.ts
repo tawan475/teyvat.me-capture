@@ -149,7 +149,8 @@ export interface Leyline {
    * [1.18.8] The real tiered chests this login's packets showed in the player's own world:
    * those still closed, and those opened while Capture ran. Tracker uploads only (never in a file
    * Capture saves or copies); absent when the switch is off (then `gi_off` names it) or nothing was
-   * seen this login, never `{}`.
+   * seen this login, never `{}`. [1.18.10] A tracker that says `upload.liveChests` also gets each
+   * opened chest at once in a chest send (section 1c); the snapshots still carry the whole lists.
    */
   gi_chests?: GiChests
 }
@@ -679,6 +680,36 @@ export interface LeylineAttach {
   /** The login's session id (`GiCapture.session`). */
   session: string
   gi_endgame: GiEndgame
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 1c. Chest send: chests opened just now                                 [1.18.10]
+//     POST <api>/irminsul/chests (Bearer or x-import-key), plain JSON
+// ═════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Sent as soon as a chest is opened in the player's own world (no spacing, one request at a
+ * time), only to a tracker whose verify-key, whoami or import answer carries
+ * `upload: { liveChests: true }`, only with live sync on and the Chests switch on. `gi_chests`
+ * holds the entries new or changed since the last chest send the tracker answered 2xx, in the
+ * snapshot's own tuples: the opened chest (with its drops), and the chests seen since, which ride
+ * along and never cause a send. An entry may come again (a resend after no answer, and every
+ * later snapshot repeats it in its whole lists): storing it must be idempotent. Not part of the
+ * live journal: no base, no seq, nothing counted in a batch's `changes` or `sum`.
+ * Nothing is sent within 15 seconds of entering a scene unless the game already named the
+ * world's owner, so a chest of another player's world never goes.
+ * Answers: 2xx = stored; 429 / 5xx / no answer = sent again with backoff (15 s doubling to
+ * 2 min) with whatever was opened since; 404 / 405 with no error code = no such route, no more chest sends this
+ * run; anything else = dropped, the next snapshot carries the chests (a 404 with the tracker's own
+ * error code, `no_account`: the UID has no account until its first snapshot, is one of these).
+ */
+export interface LeylineChests {
+  v: 1
+  /** The account's UID, left out when the account numbers are not shared to one chosen account. */
+  uid?: number
+  /** The login's session id (`GiCapture.session`). */
+  session: string
+  gi_chests: GiChests
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
