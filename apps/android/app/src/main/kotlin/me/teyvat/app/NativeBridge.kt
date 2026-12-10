@@ -104,7 +104,7 @@ object NativeBridge {
      * `"S<ticket>\n<GOOD JSON>"` (a snapshot), `"B\n<delta JSON>"` (a batch), `"A\n<attach JSON>"` (the endgame parts),
      * `"C<stamp>\n<chests JSON>"` (opened chests), or null.
      */
-    external fun liveTick(live: Boolean, finalBatch: Boolean, chestSends: Boolean): String?
+    external fun liveTick(live: Boolean, finalBatch: Boolean, chestSends: Boolean, objectSends: Boolean): String?
 
     /** A snapshot upload finished: the tracker's answer, or null when it failed. */
     external fun snapshotAnswered(ticket: Long, body: String?)

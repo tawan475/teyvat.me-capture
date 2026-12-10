@@ -327,6 +327,11 @@ pub(crate) trait StandInTracker {
     /// Whether its answers carry `upload.liveChests`
     /// ([`crate::live::accepts_chest_sends`]).
     fn chest_sends(&self) -> bool;
+    /// Whether its answers carry `upload.liveObjects`
+    /// ([`crate::live::accepts_object_sends`]).
+    fn object_sends(&self) -> bool {
+        false
+    }
     /// Whether its answers carry `upload.finalBatch`
     /// ([`crate::live::accepts_final_batch`]).
     fn final_batch(&self) -> bool;
@@ -366,6 +371,10 @@ impl StandInTracker for StoreEverything {
     }
 
     fn chest_sends(&self) -> bool {
+        true
+    }
+
+    fn object_sends(&self) -> bool {
         true
     }
 
@@ -509,6 +518,7 @@ impl JournalSim {
         }
         let final_batch = self.tracker.final_batch();
         self.live.set_chest_sends(self.tracker.chest_sends());
+        self.live.set_object_sends(self.tracker.object_sends());
         // A handful at most per frame: each step sends or settles something.
         for _ in 0..16 {
             if !self
@@ -566,31 +576,47 @@ impl JournalSim {
                     };
                     self.live.attach_answered(answer, now);
                 }
-                Action::Chests { session } => match player_data.chest_news(now / 1000) {
-                    crate::player_data::ChestNews::News(gi_chests, upto) => {
-                        let request = ChestsRequest {
-                            v: 1,
-                            uid: player_data.attach_uid(),
-                            session,
-                            gi_chests,
-                        };
-                        let answer = self.tracker.chests(&request);
-                        tracing::info!(
-                            ?answer,
-                            seen = request.gi_chests.seen.as_ref().map_or(0, Vec::len),
-                            opened = request.gi_chests.opened.as_ref().map_or(0, Vec::len),
-                            at = %when(Some(now.saturating_mul(1_000_000))),
-                            "chests: sent"
-                        );
-                        self.chest_sends += 1;
-                        if answer == ChestsAnswer::Stored {
-                            player_data.chests_sent(upto);
+                Action::Chests { session, objects } => {
+                    match player_data.chest_news(now / 1000, objects) {
+                        crate::player_data::ChestNews::News(gi_chests, gi_objects, upto) => {
+                            let request = ChestsRequest {
+                                v: 1,
+                                uid: player_data.attach_uid(),
+                                session,
+                                gi_chests,
+                                gi_objects,
+                            };
+                            let answer = self.tracker.chests(&request);
+                            tracing::info!(
+                                ?answer,
+                                seen = request
+                                    .gi_chests
+                                    .as_ref()
+                                    .and_then(|chests| chests.seen.as_ref())
+                                    .map_or(0, Vec::len),
+                                opened = request
+                                    .gi_chests
+                                    .as_ref()
+                                    .and_then(|chests| chests.opened.as_ref())
+                                    .map_or(0, Vec::len),
+                                objects = request
+                                    .gi_objects
+                                    .as_ref()
+                                    .and_then(|objects| objects.seen.as_ref())
+                                    .map_or(0, Vec::len),
+                                at = %when(Some(now.saturating_mul(1_000_000))),
+                                "chests: sent"
+                            );
+                            self.chest_sends += 1;
+                            if answer == ChestsAnswer::Stored {
+                                player_data.chests_sent(upto);
+                            }
+                            self.live.chests_answered(answer, now);
                         }
-                        self.live.chests_answered(answer, now);
+                        crate::player_data::ChestNews::Held => self.live.chests_held(false, now),
+                        crate::player_data::ChestNews::Nothing => self.live.chests_held(true, now),
                     }
-                    crate::player_data::ChestNews::Held => self.live.chests_held(false, now),
-                    crate::player_data::ChestNews::Nothing => self.live.chests_held(true, now),
-                },
+                }
             }
         }
     }
@@ -1031,6 +1057,16 @@ impl Replay {
             && let Some(journal) = &mut self.journal
         {
             journal.live.note_chest_opened();
+        }
+        if applied.object_seen
+            && let Some(journal) = &mut self.journal
+        {
+            journal.live.note_object_seen();
+        }
+        if applied.object_changed
+            && let Some(journal) = &mut self.journal
+        {
+            journal.live.note_object_changed();
         }
         if applied.any()
             && let Some(journal) = &mut self.journal

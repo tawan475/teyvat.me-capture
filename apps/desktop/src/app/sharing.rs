@@ -39,6 +39,7 @@ pub(super) fn part_name(part: Part) -> &'static str {
         Part::Events => tr("Events"),
         Part::Miliastra => tr("Miliastra Wonderland"),
         Part::Chests => tr("Chests"),
+        Part::Objects => tr("Puzzles and Seelie"),
     }
 }
 
@@ -64,6 +65,9 @@ fn part_holds(part: Part) -> &'static str {
         Part::Chests => tr(
             "Chests seen and opened, where, and what they gave. Uploads only, never in saved files",
         ),
+        Part::Objects => tr(
+            "Seelie courts, monuments, torches, hourglasses, challenges and rock piles seen, where, and whether they are done. Uploads only, never in saved files",
+        ),
     }
 }
 
@@ -85,6 +89,7 @@ const GROUPS: [&[Part]; 4] = [
         Part::Events,
         Part::Miliastra,
         Part::Chests,
+        Part::Objects,
     ],
 ];
 

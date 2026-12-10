@@ -217,6 +217,11 @@ pub struct Good {
     /// `chests`). Omitted when nothing was seen, never `{}`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub gi_chests: Option<GiChests>,
+    /// The world objects whose state says whether a puzzle is done, as
+    /// this login's packets showed them (`gi_objects`, contract v1). Like
+    /// `gi_chests`: tracker uploads only, omitted when nothing was seen.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub gi_objects: Option<GiObjects>,
     /// The parts the user does not share with the tracker
     /// ([`crate::sharing`]), by name; empty when all are shared. Tracker
     /// uploads only: never in a file saved to a folder.
@@ -249,6 +254,101 @@ impl Good {
         let _reset = Reset;
         OMITTED_SECTIONS.with(|omitted| omitted.set(bits));
         serde_json::to_string(self)
+    }
+}
+
+/// `gi_objects` (contract v1): the list omitted when empty, never `[]`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct GiObjects {
+    /// The world objects that appeared this login in the player's own
+    /// world, by scene, group, config, each with the state last seen.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub seen: Option<Vec<GiObject>>,
+}
+
+/// One world object, written as the contract's tuple `[scene, group,
+/// config, gadget, x, y, z, state, time, family]`: `state` is the gadget's raw
+/// state as last seen (what it means for a kind of object is the reader's
+/// table), `time` the unix seconds it was first seen in that state this
+/// login or changed to it, `family` what kind of object it is
+/// (`teyvatme_game_data::object_kind`: 1 Seelie court, 2 elemental
+/// monument, 3 torch puzzle, 4 desert hourglass, 5 time trial starter,
+/// 6 rock pile, 7 sand pile; numbers are only appended). A tuple may grow:
+/// a reader takes the first 10 numbers and ignores the rest, and refuses
+/// fewer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GiObject {
+    /// 0 when the scene is not known.
+    pub scene: u32,
+    pub group: u32,
+    pub config: u32,
+    pub gadget: u32,
+    /// x, y (height), z in game units, rounded to 2 decimals.
+    pub position: [f64; 3],
+    pub state: u32,
+    pub time: u64,
+    pub family: u8,
+}
+
+impl Serialize for GiObject {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeTuple;
+        let mut tuple = serializer.serialize_tuple(10)?;
+        tuple.serialize_element(&self.scene)?;
+        tuple.serialize_element(&self.group)?;
+        tuple.serialize_element(&self.config)?;
+        tuple.serialize_element(&self.gadget)?;
+        for coordinate in self.position {
+            tuple.serialize_element(&coordinate)?;
+        }
+        tuple.serialize_element(&self.state)?;
+        tuple.serialize_element(&self.time)?;
+        tuple.serialize_element(&self.family)?;
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for GiObject {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Tuple;
+        impl<'de> serde::de::Visitor<'de> for Tuple {
+            type Value = GiObject;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a world object: a list of at least 10 numbers")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<GiObject, A::Error> {
+                let short = |at| serde::de::Error::invalid_length(at, &self);
+                let scene = seq.next_element()?.ok_or_else(|| short(0))?;
+                let group = seq.next_element()?.ok_or_else(|| short(1))?;
+                let config = seq.next_element()?.ok_or_else(|| short(2))?;
+                let gadget = seq.next_element()?.ok_or_else(|| short(3))?;
+                let mut position = [0f64; 3];
+                for (at, coordinate) in position.iter_mut().enumerate() {
+                    *coordinate = seq.next_element()?.ok_or_else(|| short(4 + at))?;
+                }
+                let state = seq.next_element()?.ok_or_else(|| short(7))?;
+                let time = seq.next_element()?.ok_or_else(|| short(8))?;
+                let family = seq.next_element()?.ok_or_else(|| short(9))?;
+                // Later fields: read past, not kept.
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(GiObject {
+                    scene,
+                    group,
+                    config,
+                    gadget,
+                    position,
+                    state,
+                    time,
+                    family,
+                })
+            }
+        }
+        deserializer.deserialize_seq(Tuple)
     }
 }
 
@@ -1833,6 +1933,18 @@ pub(crate) mod tests {
                     drops: Some(vec![201, 2, 202, 1234]),
                 }]),
             }),
+            gi_objects: Some(GiObjects {
+                seen: Some(vec![GiObject {
+                    scene: 3,
+                    group: 133_309_394,
+                    config: 394_001,
+                    gadget: 70_330_331,
+                    position: [-1234.5, 88.25, 2301.0],
+                    state: 203,
+                    time: 1_700_000_100,
+                    family: 1,
+                }]),
+            }),
             gi_off: None,
         }
     }
@@ -1894,6 +2006,7 @@ pub(crate) mod tests {
                 "gi_events",
                 "gi_exploration",
                 "gi_miliastra",
+                "gi_objects",
                 "gi_player",
                 "gi_tasks",
                 "gi_teapot",
@@ -2158,6 +2271,7 @@ pub(crate) mod tests {
             gi_exploration: None,
             gi_endgame: None,
             gi_chests: None,
+            gi_objects: None,
             gi_off: None,
         };
 
@@ -2172,6 +2286,28 @@ pub(crate) mod tests {
         assert!(!object.contains_key("gi_capture"));
         assert!(!object.contains_key("gi_tasks"));
         assert!(!object.contains_key("gi_chests"));
+        assert!(!object.contains_key("gi_objects"));
+    }
+
+    #[test]
+    fn a_world_object_is_the_contracts_tuple() {
+        let objects = full_good().gi_objects.unwrap();
+        let json = serde_json::to_string(&objects).unwrap();
+        assert_eq!(
+            json,
+            r#"{"seen":[[3,133309394,394001,70330331,-1234.5,88.25,2301.0,203,1700000100,1]]}"#
+        );
+        assert_eq!(serde_json::from_str::<GiObjects>(&json).unwrap(), objects);
+        // A longer tuple is read by its first 10 numbers; a shorter one is
+        // refused.
+        let longer =
+            r#"{"seen":[[3,133309394,394001,70330331,-1234.5,88.25,2301.0,203,1700000100,1,"x"]]}"#;
+        assert_eq!(serde_json::from_str::<GiObjects>(longer).unwrap(), objects);
+        let shorter =
+            r#"{"seen":[[3,133309394,394001,70330331,-1234.5,88.25,2301.0,203,1700000100]]}"#;
+        assert!(serde_json::from_str::<GiObjects>(shorter).is_err());
+        // Nothing seen: no list.
+        assert_eq!(serde_json::to_string(&GiObjects::default()).unwrap(), "{}");
     }
 
     #[test]

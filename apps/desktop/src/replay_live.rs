@@ -192,6 +192,10 @@ impl StandInTracker for LocalTracker {
         monitor::chest_sends(&self.api)
     }
 
+    fn object_sends(&self) -> bool {
+        monitor::object_sends(&self.api)
+    }
+
     /// What the local tracker's own answers said (its verify-key and each
     /// import's, through `monitor::note_upload_options`).
     fn final_batch(&self) -> bool {

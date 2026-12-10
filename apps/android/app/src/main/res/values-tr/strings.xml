@@ -301,6 +301,8 @@
     <string name="share_part_miliastra_line">Sahip olunan kozmetikler</string>
     <string name="share_part_chests">Sandıklar</string>
     <string name="share_part_chests_line">Görülen ve açılan sandıklar, yerleri ve verdikleri. Yalnızca yüklemelerde, kayıtlı dosyalarda asla</string>
+    <string name="share_part_objects">Bulmacalar ve Periler</string>
+    <string name="share_part_objects_line">Görülen Peri bahçeleri, anıtlar, meşaleler, kum saatleri, mücadeleler ve kaya yığınları, yerleri ve tamamlanıp tamamlanmadıkları. Yalnızca yüklemelerde, kayıtlı dosyalarda asla</string>
     <string name="update_mode_label">Yeni bir sürüm çıktığında</string>
     <string name="update_mode_install">Kendiliğinden yükle</string>
     <string name="update_mode_install_line">İndirir ve denetler; “Şimdi yükle”ye dokun</string>

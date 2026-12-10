@@ -9,7 +9,7 @@ library) needs no network and no token. The build scripts
 | File | What |
 |---|---|
 | `manifest.json` | `id`: the data set (40 hex digits; it becomes the database's `git_hash` and the export's `gi_player.gameData`), `client`: the game client build it was decoded from, and each pinned file's SHA-256 |
-| `ExcelBinOutput/*.json.gz` | The tables the crate reads, plus the exploration tables (City, ReputationCity, OfferingOpenState, WorldArea), whole; `GadgetExcelConfigData` cut down to its chest rows (`pin.py` `TRIMMED`) |
+| `ExcelBinOutput/*.json.gz` | The tables the crate reads, plus the exploration tables (City, ReputationCity, OfferingOpenState, WorldArea), whole; `GadgetExcelConfigData` cut down to its chest rows and the world objects of `gi_objects` (`pin.py` `TRIMMED`) |
 | `TextMap/TextMap_MediumEN.json.gz` | English text, cut down to the text hashes those tables mention |
 | `BinOutput/Scene/Point/scene<id>_point.json.gz` | The point file of every scene WorldAreaConfigData names |
 
@@ -29,7 +29,7 @@ python game-data/pin.py --release latest          # needs `gh`, signed in with a
 python game-data/pin.py --from <decoder output>   # or straight from the decoder's folder on that machine
 ```
 
-`GadgetExcelConfigData` (the chests' allow-list, `gi_chests`) is optional
+`GadgetExcelConfigData` (the allow-lists of `gi_chests` and `gi_objects`) is optional
 there: genshin-game-data's client data releases do not carry it yet, so its
 file was pinned by hand from a decoded client. When the data set lacks it,
 or its rows have no usable names, `pin.py` warns and keeps the pinned file.

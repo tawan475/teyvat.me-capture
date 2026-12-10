@@ -33,6 +33,9 @@ enum class SharePart(val key: String, @StringRes val title: Int, @StringRes val 
     Miliastra("gi_miliastra", R.string.share_part_miliastra, R.string.share_part_miliastra_line),
     /** `gi_chests`: tracker uploads only. As [CHESTS_DEFAULT_ON] until the user picks; no preset changes it. */
     Chests("gi_chests", R.string.share_part_chests, R.string.share_part_chests_line),
+
+    /** `gi_objects`: tracker uploads only. On until switched off; no preset changes it. */
+    Objects("gi_objects", R.string.share_part_objects, R.string.share_part_objects_line),
     ;
 
     companion object {
@@ -41,7 +44,7 @@ enum class SharePart(val key: String, @StringRes val title: Int, @StringRes val 
             R.string.share_group_builds to listOf(Characters, Weapons, Artifacts, Materials),
             R.string.share_group_account to listOf(Profile, Numbers),
             R.string.share_group_progress to listOf(Achievements, Anecdotes, Tasks, Endgame, Exploration, Collections),
-            R.string.share_group_home to listOf(Wardrobe, Teapot, Events, Miliastra, Chests),
+            R.string.share_group_home to listOf(Wardrobe, Teapot, Events, Miliastra, Chests, Objects),
         )
 
         /**
@@ -65,9 +68,9 @@ enum class SharePart(val key: String, @StringRes val title: Int, @StringRes val 
          */
         const val CHESTS_OFF = "-gi_chests"
 
-        /** "Builds only": the four build sections and the account numbers, nothing else (the chests as they are). */
+        /** "Builds only": the four build sections and the account numbers, nothing else (the chests and world objects as they are). */
         val BUILDS_ONLY_OFF: Set<String> =
-            entries.filter { it !in GROUPS[0].second && it != Numbers && it != Chests }.map { it.key }.toSet()
+            entries.filter { it !in GROUPS[0].second && it != Numbers && it != Chests && it != Objects }.map { it.key }.toSet()
 
         /** Whether [part] is off in a saved set (for the chests, only the user's word counts). */
         fun isOff(part: SharePart, off: Set<String>): Boolean = when (part) {
@@ -97,10 +100,10 @@ enum class SharePart(val key: String, @StringRes val title: Int, @StringRes val 
             return saved(if (on) keys - part.key else keys + part.key)
         }
 
-        /** A preset's set ([target]) with the chests switch as [current] has it: no preset changes it. */
+        /** A preset's set ([target]) with the chests and world objects switches as [current] has them: no preset changes them. */
         fun keepingChests(target: Set<String>, current: Set<String>): Set<String> {
-            val keys = off(target).map { it.key }.toSet() - Chests.key
-            return saved(if (isOff(Chests, current)) keys + Chests.key else keys)
+            val keys = off(target).map { it.key }.toSet() - Chests.key - Objects.key
+            return saved(keys + listOf(Chests, Objects).filter { isOff(it, current) }.map { it.key })
         }
 
         /** [off] for [NativeBridge.setSharing], with [CHESTS_ON] when the chests are shared. */
@@ -110,7 +113,7 @@ enum class SharePart(val key: String, @StringRes val title: Int, @StringRes val 
 
         /** The preset a set of switches is: a fixed one when it equals theirs (unless Custom was picked). The chests are no preset's. */
         fun preset(off: Set<String>, customPicked: Boolean): SharePreset {
-            val set = off(off).map { it.key }.toSet() - Chests.key
+            val set = off(off).map { it.key }.toSet() - Chests.key - Objects.key
             return when {
                 customPicked -> SharePreset.Custom
                 set.isEmpty() -> SharePreset.Everything

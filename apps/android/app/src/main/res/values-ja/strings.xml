@@ -301,6 +301,8 @@
     <string name="share_part_miliastra_line">所持している衣装</string>
     <string name="share_part_chests">宝箱</string>
     <string name="share_part_chests_line">見つけた宝箱と開けた宝箱、その場所と中身。アップロードのみ、保存ファイルには含まれません</string>
+    <string name="share_part_objects">謎解きと仙霊</string>
+    <string name="share_part_objects_line">見つけた仙霊の庭、元素石碑、松明、砂時計、挑戦、岩の山、その場所と完了したかどうか。アップロードのみ、保存ファイルには含まれません</string>
     <string name="update_mode_label">新しいバージョンが公開されたとき</string>
     <string name="update_mode_install">自動でインストール</string>
     <string name="update_mode_install_line">ダウンロードして検証します。「今すぐインストール」をタップしてください</string>

@@ -150,9 +150,10 @@ pub enum ChestNews {
     /// whose world it is has not been said, or the chests are not recorded
     /// now.
     Held,
-    /// The entries new or changed since the last stored send, and the stamp
+    /// The entries new or changed since the last stored send (the chests,
+    /// and the world objects where the tracker takes them), and the stamp
     /// to report back once the tracker stored them.
-    News(good::GiChests, u64),
+    News(Option<good::GiChests>, Option<good::GiObjects>, u64),
 }
 
 /// An item on the ground, held for its owner's opening.
@@ -223,7 +224,7 @@ struct Opened {
 
 /// A coordinate as the contract writes it: rounded to 2 decimals, never
 /// `-0`.
-fn rounded(value: f32) -> f64 {
+pub(super) fn rounded(value: f32) -> f64 {
     let value = (f64::from(value) * 100.0).round() / 100.0;
     if value == 0.0 { 0.0 } else { value }
 }
@@ -241,6 +242,27 @@ impl ChestState {
     fn stamp(&mut self) -> u64 {
         self.changes += 1;
         self.changes
+    }
+
+    /// The next stamp, for the world objects: they share the counter, so a
+    /// chest send carries the news of both.
+    pub(super) fn next_stamp(&mut self) -> u64 {
+        self.stamp()
+    }
+
+    /// The scene a gadget of `group` is in: the one an opening named for
+    /// its group, else the one the player last entered, else 0.
+    pub(super) fn scene_of(&self, group: u32) -> u32 {
+        self.group_scenes
+            .get(&group)
+            .copied()
+            .or(self.scene)
+            .unwrap_or(0)
+    }
+
+    /// A hand-over did not know whose world the player is in.
+    pub(super) fn waits_for_world(&self) -> bool {
+        self.wait_for_world
     }
 
     /// Forget the chests held (the switch was turned off): turning it on
@@ -467,7 +489,7 @@ impl PlayerData {
     /// leaves `opened`), and a seen chest that appears opened leaves
     /// `seen`. How many entries changed.
     pub fn note_gadgets(&mut self, gadgets: &[GadgetSighting]) -> usize {
-        if !self.records_chests() {
+        if gadgets.is_empty() || !self.records_chests() {
             return 0;
         }
         let Some(table) = self.chest_table() else {
@@ -655,6 +677,7 @@ impl PlayerData {
         self.chests.scene = Some(scene);
         self.chests.since_enter = Journal::default();
         self.chests.drops.clear();
+        self.objects.entered();
     }
 
     /// The scene requests named a new world owner. When the player is now
@@ -665,6 +688,7 @@ impl PlayerData {
         if self.in_another_world() {
             self.chests.roll_back();
             self.chests.drops.clear();
+            self.objects.roll_back();
         }
     }
 
@@ -675,29 +699,37 @@ impl PlayerData {
     }
 
     /// What a chest send (`POST /irminsul/chests`) carries now: the entries
-    /// new or changed since the last one the tracker stored. Nothing goes
-    /// while the chests are not recorded ([`Self::records_chests`]), before
-    /// the world's owner is known, or within [`WORLD_SETTLE_SECS`] of a
-    /// scene enter (by `now_secs`, the capture clock's kind of time) that
-    /// no scene request followed yet: what appears in another player's
-    /// world comes before the requests that say so, and is undone when
-    /// they do.
-    pub fn chest_news(&self, now_secs: u64) -> ChestNews {
+    /// new or changed since the last one the tracker stored, the world
+    /// objects' too with `objects` (the tracker takes them). Nothing goes
+    /// before the world's owner is known, or within [`WORLD_SETTLE_SECS`]
+    /// of a scene enter (by `now_secs`, the capture clock's kind of time)
+    /// that no scene request followed yet: what appears in another
+    /// player's world comes before the requests that say so, and is undone
+    /// when they do. A part that is not recorded now
+    /// ([`Self::records_chests`]) is left out.
+    pub fn chest_news(&self, now_secs: u64, objects: bool) -> ChestNews {
         let state = &self.chests;
         if state.changes <= state.sent {
+            return ChestNews::Nothing;
+        }
+        let chests = self
+            .records_chests()
+            .then(|| self.chest_lists(Some(state.sent)))
+            .flatten();
+        let objects = (objects && self.records_objects())
+            .then(|| self.objects.list(Some(state.sent)))
+            .flatten();
+        if chests.is_none() && objects.is_none() {
             return ChestNews::Nothing;
         }
         let settling = !state.world_confirmed
             && state
                 .entered_secs
                 .is_some_and(|entered| now_secs < entered + WORLD_SETTLE_SECS);
-        if !self.records_chests() || !self.world_known() || settling {
+        if !self.world_known() || settling {
             return ChestNews::Held;
         }
-        match self.chest_lists(Some(state.sent)) {
-            Some(chests) => ChestNews::News(chests, state.changes),
-            None => ChestNews::Nothing,
-        }
+        ChestNews::News(chests, objects, state.changes)
     }
 
     /// The tracker stored a chest send made at stamp `upto`

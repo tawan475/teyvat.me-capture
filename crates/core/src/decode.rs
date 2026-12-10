@@ -19,8 +19,8 @@ use teyvatme_protocol::{
     CommandMatch, GameCommand, GamePacket, GameSniffer, KeyState, PacketDirection, avatar_wardrobe,
     classify_command, classify_union_commands, flat_message, header_sent_ms,
     matches_avatar_team_update, matches_chest_opening, matches_enter_scene, matches_entity_appear,
-    matches_item_hint, matches_records_message, matches_scene_request, matches_scene_team_update,
-    matches_shop_purchase, player_nickname, union_commands,
+    matches_gadget_state, matches_item_hint, matches_records_message, matches_scene_request,
+    matches_scene_team_update, matches_shop_purchase, player_nickname, union_commands,
 };
 use tokio::sync::mpsc;
 
@@ -226,6 +226,7 @@ impl DataReplacement {
                         | CommandMatch::ChestOpening(_)
                         | CommandMatch::ItemHint(_)
                         | CommandMatch::SceneEntered(_)
+                        | CommandMatch::GadgetState(_)
                 )
         });
         self.verdict(key, replaces)
@@ -260,6 +261,15 @@ pub struct AppliedData {
     /// (`LiveSync::note_chest_opened`), which sends it at once where the
     /// tracker takes chest sends.
     pub chest_opened: bool,
+    /// A world object of `gi_objects` was seen for the first time, or in
+    /// another state: the apps tell live sync (`LiveSync::note_object_seen`).
+    /// With it, [`Self::chests`] is set: the snapshots carry the objects
+    /// like the chests.
+    pub object_seen: bool,
+    /// A world object's state changed in view (a gadget state notify): the
+    /// apps tell live sync (`LiveSync::note_object_changed`), which sends
+    /// it at once where the tracker takes object sends.
+    pub object_changed: bool,
     /// The Theater's season state or the Stygian Onslaught records differ
     /// from what was held: data only a snapshot carries (the live delta has
     /// no path for `gi_endgame`), and the records come after the login's
@@ -296,6 +306,8 @@ impl AppliedData {
             endgame: self.endgame || other.endgame,
             chests: self.chests || other.chests,
             chest_opened: self.chest_opened || other.chest_opened,
+            object_seen: self.object_seen || other.object_seen,
+            object_changed: self.object_changed || other.object_changed,
             live_updates: self.live_updates + other.live_updates,
         }
     }
@@ -358,8 +370,10 @@ pub fn classify_commands(commands: &[GameCommand]) -> Vec<(u16, CommandMatch)> {
                         if let Some(teams) = matches_avatar_team_update(&command.proto_data) {
                             found.push((command.command_id, CommandMatch::TeamUpdate(teams)));
                         }
-                        found.extend(inner.iter().filter_map(|inner| {
+                        found.extend(inner.iter().flat_map(|inner| {
                             chest_readings(&inner.proto_data, &command.proto_header)
+                                .into_iter()
+                                .flatten()
                                 .map(|reading| (inner.command_id, reading))
                         }));
                         found
@@ -395,6 +409,8 @@ pub fn classify_commands(commands: &[GameCommand]) -> Vec<(u16, CommandMatch)> {
             let mut found = found;
             found.extend(
                 chest_readings(&command.proto_data, &command.proto_header)
+                    .into_iter()
+                    .flatten()
                     .map(|reading| (command.command_id, reading)),
             );
             found
@@ -402,28 +418,41 @@ pub fn classify_commands(commands: &[GameCommand]) -> Vec<(u16, CommandMatch)> {
         .collect()
 }
 
-/// The chest state's readings of one server message's body (`gi_chests`):
-/// the gadgets and ground drops an entity-appear names, a chest opening
-/// candidate, an item hint (each with `header`'s send time: the message's
-/// own, or for a command inside a `UnionCmdNotify` the union's), the scene
-/// entered. Each matcher refuses without allocating, so every message, and
-/// every command inside a union, is asked; what they find is settled
-/// against the held chests in [`apply_commands`].
-fn chest_readings(bytes: &[u8], header: &[u8]) -> Option<CommandMatch> {
+/// The chest and object states' readings of one server message's body
+/// (`gi_chests`, `gi_objects`): the gadgets and ground drops an
+/// entity-appear names, a chest opening candidate, an item hint, a gadget
+/// state candidate (each with `header`'s send time: the message's own, or
+/// for a command inside a `UnionCmdNotify` the union's), the scene entered.
+/// A message of three numbers can be both an opening and a gadget state
+/// candidate, so there are two places. Each matcher refuses without
+/// allocating, so every message, and every command inside a union, is
+/// asked; what they find is settled against the held chests and objects in
+/// [`apply_commands`].
+fn chest_readings(bytes: &[u8], header: &[u8]) -> [Option<CommandMatch>; 2] {
     let sent_ms = || header_sent_ms(header);
     if let Some(mut appear) = matches_entity_appear(bytes) {
         appear.sent_ms = sent_ms();
-        return Some(CommandMatch::Gadgets(appear));
+        return [Some(CommandMatch::Gadgets(appear)), None];
     }
+    let state = matches_gadget_state(bytes).map(|mut state| {
+        state.sent_ms = sent_ms();
+        CommandMatch::GadgetState(state)
+    });
     if let Some(mut opening) = matches_chest_opening(bytes) {
         opening.sent_ms = sent_ms();
-        return Some(CommandMatch::ChestOpening(opening));
+        return [Some(CommandMatch::ChestOpening(opening)), state];
+    }
+    if state.is_some() {
+        return [state, None];
     }
     if let Some(mut hint) = matches_item_hint(bytes) {
         hint.sent_ms = sent_ms();
-        return Some(CommandMatch::ItemHint(hint));
+        return [Some(CommandMatch::ItemHint(hint)), None];
     }
-    matches_enter_scene(bytes).map(CommandMatch::SceneEntered)
+    [
+        matches_enter_scene(bytes).map(CommandMatch::SceneEntered),
+        None,
+    ]
 }
 
 /// Fold classified commands into the captured data.
@@ -468,6 +497,19 @@ pub fn apply_commands(
                         "Found chests in an entity-appear"
                     );
                     applied.chests = true;
+                }
+                let objects = player_data.note_objects(&appear);
+                if objects > 0 {
+                    tracing::debug!(objects, "Found world objects in an entity-appear");
+                    applied.chests = true;
+                    applied.object_seen = true;
+                }
+            }
+            CommandMatch::GadgetState(change) => {
+                if player_data.note_gadget_state(command_id, change) {
+                    tracing::info!("Found a world object's state changed");
+                    applied.chests = true;
+                    applied.object_changed = true;
                 }
             }
             CommandMatch::ItemHint(hint) => {

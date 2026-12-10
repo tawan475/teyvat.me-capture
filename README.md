@@ -232,6 +232,21 @@ Some names keep irminsul's spelling on purpose, or must still be read in it:
   send, `POST /irminsul/chests` (`LeylineChests`), to a tracker that says
   `upload.liveChests`: the entries new since the last stored send, outside
   the live journal; the snapshots still carry the whole lists.
+- **`gi_objects`** (contract v1, from 1.18.11): the puzzle and exploration
+  objects a login's packets showed in the player's own world (Seelie
+  courts, elemental monuments, torch puzzle bases, hourglasses, challenge
+  starters, rock and sand piles), `seen` as tuples of at least 10 numbers
+  `[scene, group, config, gadget, x, y, z, state, time, family]` with the
+  gadget state as the game sent it and no verdict (shared fixture
+  `crates/core/tests/fixtures/gi-objects-fixture.json`). Which gadgets count is the
+  pinned game data's `objects` table (`teyvatme_game_data::object_kind`).
+  Tracker uploads only, never a saved or copied file, never in a live
+  batch, and only with its Sharing switch on (on by default); the 18th
+  `gi_off` name. A tracker that says `upload.liveObjects` also gets the
+  new and changed ones as `gi_objects` in the chest send
+  (`LeylineChests`). A state change in view is read from the game's
+  gadget state notify, whose command is learned per login by shape (the
+  same command naming two held objects) and never pinned.
 
 </details>
 

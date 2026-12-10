@@ -64,7 +64,7 @@ fn lookup_const_value<T: FromStr>(
     res
 }
 
-const DATABASE_VERSION: u32 = 17;
+const DATABASE_VERSION: u32 = 18;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Database {
@@ -105,6 +105,10 @@ struct Database {
     /// be read.
     #[serde(default)]
     chests: BTreeMap<u32, u8>,
+    /// The world objects whose state is exported (`gi_objects`): gadget id →
+    /// kind ([`object_kind`]). Empty when the names could not be read.
+    #[serde(default)]
+    objects: BTreeMap<u32, u8>,
 }
 
 impl Database {
@@ -130,6 +134,7 @@ impl Database {
             exploration: Exploration::default(),
             endgame: Endgame::default(),
             chests: BTreeMap::new(),
+            objects: BTreeMap::new(),
         }
     }
 
@@ -175,6 +180,45 @@ pub fn chest_tier(name: &str) -> Option<u8> {
         .next()?;
     let tier = digit.checked_sub(b'0')?;
     (1..=5).contains(&tier).then_some(tier)
+}
+
+/// The kind (1-7) of a world object whose state `gi_objects` exports, from
+/// its gadget's name (`GadgetExcelConfigData.jsonName`), or `None` for any
+/// other gadget. The names start with (the `gi_objects` contract's
+/// allow-list): 1 a Seelie court (`SceneObj_Gear_Other_Lamp_Post`), 2 an
+/// elemental monument (`SceneObj_Gear_Operator_<element>Tablet`), 3 a torch
+/// puzzle's base (`SceneObj_Gear_TorchPuzzle_Base`), 4 a desert hourglass
+/// (`SceneObj_Desert_HourGlass`), 5 a challenge starter
+/// (`SceneObj_Property_Stages_Prop_Challengestarter`), 6 a rock pile
+/// (`…Rock_StonePile`, `…Stone_RuinStonePile`, `…Stone_FireStonePile`), 7 a
+/// sand pile (`SceneObj_Desert_Sandpile`). The kind is not exported: it
+/// only says which gadgets are kept.
+pub fn object_kind(name: &str) -> Option<u8> {
+    const ELEMENTS: [&str; 7] = ["Fire", "Water", "Wind", "Electric", "Grass", "Ice", "Rock"];
+    const PREFIXES: [(&str, u8); 8] = [
+        ("Gear_Other_Lamp_Post", 1),
+        ("Gear_TorchPuzzle_Base", 3),
+        ("Desert_HourGlass", 4),
+        ("Property_Stages_Prop_Challengestarter", 5),
+        ("Environment_Rock_StonePile", 6),
+        ("Area_Common_Property_Stone_RuinStonePile", 6),
+        ("Area_Nt_Property_Ani_Stone_FireStonePile", 6),
+        ("Desert_Sandpile", 7),
+    ];
+    let rest = name.strip_prefix("SceneObj_")?;
+    if let Some(element) = rest.strip_prefix("Gear_Operator_") {
+        return ELEMENTS
+            .iter()
+            .any(|name| {
+                element
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with("Tablet"))
+            })
+            .then_some(2);
+    }
+    PREFIXES
+        .iter()
+        .find_map(|(prefix, kind)| rest.starts_with(prefix).then_some(*kind))
 }
 
 /// The item hint (`ItemAddHintNotify`) reason that means "opened a chest"
@@ -426,6 +470,13 @@ impl AnimeGameData {
         Ok(&self.db()?.chests)
     }
 
+    /// The world objects `gi_objects` exports: gadget id → kind
+    /// ([`object_kind`]). Empty when the gadget table's names could not be
+    /// read.
+    pub fn objects(&self) -> Result<&BTreeMap<u32, u8>> {
+        Ok(&self.db()?.objects)
+    }
+
     pub fn has_data(&self) -> bool {
         self.db.is_some()
     }
@@ -521,7 +572,7 @@ impl AnimeGameData {
         db.endgame = Self::fetch_endgame(source, &latest_git_hash).await;
 
         tracing::info!("Downloading chests");
-        db.chests = Self::fetch_chests(source, &latest_git_hash).await;
+        (db.chests, db.objects) = Self::fetch_chests(source, &latest_git_hash).await;
 
         self.db = Some(db);
         self.roll_tiers = OnceLock::new();
@@ -542,14 +593,15 @@ impl AnimeGameData {
         Ok(())
     }
 
-    /// The real tiered chests: the gadget ids [`chest_tier`] names, with
-    /// their tier. A table that cannot be read, or whose names do not read
-    /// (obfuscated), leaves it empty, with one warning: `gi_chests` is then
-    /// never exported, never guessed.
+    /// The real tiered chests (the gadget ids [`chest_tier`] names, with
+    /// their tier) and the world objects (the ones [`object_kind`] names,
+    /// with their kind). A table that cannot be read, or whose names do not
+    /// read (obfuscated), leaves both empty, with one warning: `gi_chests`
+    /// and `gi_objects` are then never exported, never guessed.
     async fn fetch_chests<Source: GameDataSource>(
         source: &Source,
         git_ref: &str,
-    ) -> BTreeMap<u32, u8> {
+    ) -> (BTreeMap<u32, u8>, BTreeMap<u32, u8>) {
         let path = "ExcelBinOutput/GadgetExcelConfigData.json";
         let rows = match source
             .get_json_file::<Vec<serde_json::Value>>(git_ref, path)
@@ -557,22 +609,26 @@ impl AnimeGameData {
         {
             Ok(rows) => rows,
             Err(e) => {
-                tracing::warn!("could not read {path}; no chests are known: {e}");
-                return BTreeMap::new();
+                tracing::warn!("could not read {path}; no chests or objects are known: {e}");
+                return (BTreeMap::new(), BTreeMap::new());
             }
         };
-        let chests: BTreeMap<u32, u8> = rows
-            .iter()
-            .filter_map(|row| {
-                let id = u32::try_from(row.get("id")?.as_u64()?).ok()?;
-                let tier = chest_tier(row.get("jsonName")?.as_str()?)?;
-                Some((id, tier))
-            })
-            .collect();
+        let named = |kind: fn(&str) -> Option<u8>| -> BTreeMap<u32, u8> {
+            rows.iter()
+                .filter_map(|row| {
+                    let id = u32::try_from(row.get("id")?.as_u64()?).ok()?;
+                    Some((id, kind(row.get("jsonName")?.as_str()?)?))
+                })
+                .collect()
+        };
+        let (chests, objects) = (named(chest_tier), named(object_kind));
         if chests.is_empty() {
             tracing::warn!("{path} names no chest; gi_chests is left out");
         }
-        chests
+        if objects.is_empty() {
+            tracing::warn!("{path} names no world object; gi_objects is left out");
+        }
+        (chests, objects)
     }
 
     /// The endgame seasons. A table that cannot be read leaves its part
@@ -1667,6 +1723,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_object_kind_is_read_from_the_allowed_names_only() {
+        for (name, kind) in [
+            ("SceneObj_Gear_Other_Lamp_Post", Some(1)),
+            ("SceneObj_Gear_Operator_FireTablet", Some(2)),
+            ("SceneObj_Gear_Operator_WaterTablet_FollowMove", Some(2)),
+            ("SceneObj_Gear_Operator_ElectricTabletShader", Some(2)),
+            ("SceneObj_Gear_TorchPuzzle_Base", Some(3)),
+            ("SceneObj_Desert_HourGlass_02", Some(4)),
+            ("SceneObj_Property_Stages_Prop_Challengestarter_02", Some(5)),
+            (
+                "SceneObj_Property_Stages_Prop_ChallengestarterUnderWater_01",
+                Some(5),
+            ),
+            ("SceneObj_Environment_Rock_StonePileWorld", Some(6)),
+            (
+                "SceneObj_Area_Common_Property_Stone_RuinStonePile_01",
+                Some(6),
+            ),
+            (
+                "SceneObj_Area_Nt_Property_Ani_Stone_FireStonePile_01",
+                Some(6),
+            ),
+            ("SceneObj_Desert_Sandpile_Big", Some(7)),
+            // Other gadgets, look-alikes included.
+            ("SceneObj_Gear_Operator_MirageFireTablet", None),
+            ("SceneObj_Gear_Operator_FireCube", None),
+            ("SceneObj_Gear_Operator_Tablet", None),
+            ("SceneObj_Desert_Engineer_Base_HourGlass", None),
+            ("SceneObj_Property_Stages_Prop_MirageChallengestarter", None),
+            ("SceneObj_Gear_Platform_Seelie", None),
+            ("SceneObj_Chest_Default_Lv1", None),
+            ("Gear_Other_Lamp_Post", None),
+            ("", None),
+        ] {
+            assert_eq!(object_kind(name), kind, "{name}");
+        }
+    }
+
     #[tokio::test]
     async fn chests_come_from_the_gadget_table() {
         let mut data = AnimeGameData::new();
@@ -1674,6 +1769,10 @@ mod tests {
         assert_eq!(
             data.chests().unwrap(),
             &BTreeMap::from([(70211001, 1), (70211012, 2), (70290100, 4)])
+        );
+        assert_eq!(
+            data.objects().unwrap(),
+            &BTreeMap::from([(70330402, 2), (70710006, 1)])
         );
     }
 
@@ -1691,7 +1790,15 @@ mod tests {
     async fn the_pinned_data_knows_the_chests() {
         let pinned = Pinned::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../../game-data")).unwrap();
         let id = pinned.id().to_string();
-        let chests = AnimeGameData::fetch_chests(&pinned, &id).await;
+        let (chests, objects) = AnimeGameData::fetch_chests(&pinned, &id).await;
+        // 7.2: 84 world objects, every kind.
+        assert_eq!(objects.len(), 84);
+        for kind in 1..=7 {
+            assert!(
+                objects.values().any(|k| *k == kind),
+                "no object of kind {kind}"
+            );
+        }
         // 7.2: 136 gadgets, every tier.
         assert_eq!(chests.len(), 136);
         for tier in 1..=5 {

@@ -635,13 +635,15 @@ impl Decoder {
     /// the GOOD JSON), a batch (`B` and the GOOD-X delta JSON) or an attach
     /// (`A` and the request JSON, for `/irminsul/attach`) or a chest send
     /// (`C`, the stamp to report back, and the request JSON, for
-    /// `/irminsul/chests`). `final_batch`, `chest_sends`: the tracker's
-    /// answers carry `upload.finalBatch`, `upload.liveChests` (`Tracker.kt`).
+    /// `/irminsul/chests`). `final_batch`, `chest_sends`, `object_sends`:
+    /// the tracker's answers carry `upload.finalBatch`, `upload.liveChests`,
+    /// `upload.liveObjects` (`Tracker.kt`).
     pub fn live_tick(
         &self,
         live_enabled: bool,
         final_batch: bool,
         chest_sends: bool,
+        object_sends: bool,
     ) -> Result<Option<String>> {
         let mut state = state_ready(&self.state);
         let Some(state) = state.as_mut() else {
@@ -655,6 +657,7 @@ impl Decoder {
             return Ok(None);
         };
         live.set_chest_sends(chest_sends);
+        live.set_object_sends(object_sends);
         let action = live.tick(live_enabled, final_batch, now, || {
             let (good, _, keyed) = data.live_export(now);
             Some((good, keyed))
@@ -702,14 +705,15 @@ impl Decoder {
                     }
                 }
             }
-            Action::Chests { session } => match data.chest_news(now / 1000) {
-                ChestNews::News(gi_chests, upto) => {
+            Action::Chests { session, objects } => match data.chest_news(now / 1000, objects) {
+                ChestNews::News(gi_chests, gi_objects, upto) => {
                     log::info!("live sync: sending chests");
                     let request = ChestsRequest {
                         v: 1,
                         uid: data.attach_uid(),
                         session,
                         gi_chests,
+                        gi_objects,
                     };
                     match serde_json::to_string(&request) {
                         Ok(json) => Some(format!("C{upto}\n{json}")),
@@ -1065,6 +1069,13 @@ fn apply(
     // An opened chest goes at once where the tracker takes chest sends.
     if applied.chest_opened {
         state.live.note_chest_opened();
+    }
+    // World objects ride on chest sends where the tracker takes them.
+    if applied.object_seen {
+        state.live.note_object_seen();
+    }
+    if applied.object_changed {
+        state.live.note_object_changed();
     }
     if !applied.any() {
         return;
