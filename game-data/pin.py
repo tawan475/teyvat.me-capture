@@ -89,7 +89,12 @@ EXCEL = [
     # (TRIMMED), whole rows; its text is not kept (no text hash of it is read).
     "GadgetExcelConfigData",
 ]
-GADGET_CHEST = re.compile(r"^SceneObj_(Ticket_|Essence)?Chest_")
+# ... and the world objects whose state gi_objects exports (the crate's `object_kind`).
+GADGET_CHEST = re.compile(
+    r"^SceneObj_((Ticket_|Essence)?Chest_|Gear_Other_Lamp_Post|Gear_Operator_[A-Za-z]+Tablet|Gear_TorchPuzzle_Base"
+    r"|Desert_HourGlass|Property_Stages_Prop_Challengestarter|Environment_Rock_StonePile"
+    r"|Area_Common_Property_Stone_RuinStonePile|Area_Nt_Property_Ani_Stone_FireStonePile|Desert_Sandpile)"
+)
 # Tables pinned cut down to the rows the crate reads: name → which rows to keep. The crate's own test
 # (`chest_tier`) decides which of the kept rows are real chests; this only drops the ones that cannot be.
 TRIMMED = {

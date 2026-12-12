@@ -144,6 +144,39 @@ pub struct ChestOpening {
     pub sent_ms: Option<u64>,
 }
 
+/// A gadget state notify *candidate* (`GadgetStateNotify`): the one large
+/// number of a tiny message of numbers, taken as an entity id, and the
+/// message's other numbers. See [`matches_gadget_state`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GadgetState {
+    pub entity: u32,
+    /// The field number that held the entity id.
+    pub entity_field: u32,
+    /// `(field number, value)` of the other fields, in wire order; only the
+    /// first [`Self::count`] are set.
+    pub others: [(u32, u32); 2],
+    pub count: u8,
+    /// The packet header's `sent_ms` when the caller read it
+    /// ([`header_sent_ms`]); the matcher leaves it `None`.
+    #[serde(default)]
+    pub sent_ms: Option<u64>,
+}
+
+impl GadgetState {
+    /// The other fields that are set.
+    pub fn others(&self) -> &[(u32, u32)] {
+        &self.others[..usize::from(self.count).min(2)]
+    }
+}
+
+/// Entity ids carry their type in the top bits: far above any state, flag
+/// or scene number.
+const ENTITY_IDS: std::ops::RangeInclusive<u64> = (1 << 24)..=(u32::MAX as u64);
+
+/// The numbers beside the entity id in a gadget state notify: a gadget's
+/// state (0, 101-103, 201-204, 301, 901-903 in the 7.2 logs) or a flag.
+const GADGET_STATES: std::ops::Range<u64> = 0..1000;
+
 /// `PacketHead.sent_ms`, the server's send time in unix milliseconds.
 const HEAD_SENT_MS_FIELD: u32 = 6;
 
@@ -451,14 +484,16 @@ pub fn matches_entity_appear(bytes: &[u8]) -> Option<EntityAppear> {
 }
 
 /// One credited item of an item hint: `(item id, count)` from an entry of
-/// varints at fields 1 (id), 2 (count) and 4 (a guid) only.
+/// varints at fields 1 (id), 2 (count), 3 (the "new" flag, 1 on an item the
+/// account never held before: a furnishing blueprint from a Remarkable
+/// chest) and 4 (a guid) only.
 fn hint_item(bytes: &[u8]) -> Option<(u32, u32)> {
     let (mut id, mut count) = (None, None);
     for field in Fields::of(bytes) {
         match field.ok()? {
             (1, Field::Varint(v)) => id = Some(v),
             (2, Field::Varint(v)) => count = Some(v),
-            (4, Field::Varint(_)) => {}
+            (3, Field::Varint(0 | 1)) | (4, Field::Varint(_)) => {}
             _ => return None,
         }
     }
@@ -470,7 +505,7 @@ fn hint_item(bytes: &[u8]) -> Option<(u32, u32)> {
 ///
 /// The shape: exactly one varint (the reason) beside one or more entries
 /// (each item and its count; at most `MAX_HINT_ITEMS`) that hold only
-/// varints at fields 1, 2 and 4. Hints of every reason pass: the caller
+/// varints at fields 1, 2, 3 (a flag) and 4. Hints of every reason pass: the caller
 /// keeps the reason that means a chest was opened.
 pub fn matches_item_hint(bytes: &[u8]) -> Option<ItemHint> {
     let (mut reason, mut items) = (None, 0usize);
@@ -543,6 +578,52 @@ pub fn matches_chest_opening(bytes: &[u8]) -> Option<ChestOpening> {
             (low_field, low as u32),
             (mid_field, u32::try_from(mid).ok()?),
         ],
+        sent_ms: None,
+    })
+}
+
+/// A gadget state notify *candidate* (`GadgetStateNotify`: an entity id,
+/// its gadget's new state, a flag), or `None`.
+///
+/// The shape: one to three fields, all varints, with different field
+/// numbers; exactly one of them an entity id (`ENTITY_IDS`) and the
+/// others below 1000. A state of 0 and a flag of 0 are absent on the wire,
+/// so the entity id may stand alone. Many small messages share the shape
+/// (an interaction, a gadget's play, an opening notify): the caller
+/// believes one only for the entity of a world object it holds, and only
+/// from the command it learned carries them (`teyvatme_core`'s object
+/// state).
+pub fn matches_gadget_state(bytes: &[u8]) -> Option<GadgetState> {
+    let mut entity = None;
+    let mut others = [(0u32, 0u32); 2];
+    let mut count = 0usize;
+    let mut numbers = [0u32; 3];
+    for (fields, field) in Fields::of(bytes).enumerate() {
+        let (number, Field::Varint(value)) = field.ok()? else {
+            return None;
+        };
+        if fields == 3 || numbers[..fields].contains(&number) {
+            return None;
+        }
+        numbers[fields] = number;
+        if ENTITY_IDS.contains(&value) {
+            if entity.is_some() {
+                return None;
+            }
+            entity = Some((number, value as u32));
+        } else if GADGET_STATES.contains(&value) && count < 2 {
+            others[count] = (number, value as u32);
+            count += 1;
+        } else {
+            return None;
+        }
+    }
+    let (entity_field, entity) = entity?;
+    Some(GadgetState {
+        entity,
+        entity_field,
+        others,
+        count: count as u8,
         sent_ms: None,
     })
 }
@@ -898,6 +979,19 @@ pub(crate) mod tests {
         field_varint(&mut entry, 4, (812_345_678 << 32) | 9);
         field_bytes(&mut message, 9, &entry);
         assert_eq!(matches_item_hint(&message).unwrap().items, [(15_401, 1)]);
+        // An item the account never held is flagged new at 3 (7.2, a
+        // Remarkable chest's blueprint): read like any other.
+        let mut first = hint(39, &[(202, 300)]);
+        let mut entry = Vec::new();
+        field_varint(&mut entry, 1, 390_803);
+        field_varint(&mut entry, 2, 1);
+        field_varint(&mut entry, 3, 1);
+        field_varint(&mut entry, 4, (812_345_678 << 32) | 10);
+        field_bytes(&mut first, 9, &entry);
+        assert_eq!(
+            matches_item_hint(&first).unwrap().items,
+            [(202, 300), (390_803, 1)]
+        );
         // Not it: no item, two varints, an entry with another field, a
         // count of 0 or past the cap, a fixed field, too many items.
         assert_eq!(matches_item_hint(&hint(39, &[])), None);
@@ -908,9 +1002,16 @@ pub(crate) mod tests {
         let mut entry = Vec::new();
         field_varint(&mut entry, 1, 202);
         field_varint(&mut entry, 2, 1);
-        field_varint(&mut entry, 3, 1);
+        field_varint(&mut entry, 5, 1);
         field_bytes(&mut other, 9, &entry);
         assert_eq!(matches_item_hint(&other), None);
+        let mut flag = hint(39, &[]);
+        let mut entry = Vec::new();
+        field_varint(&mut entry, 1, 202);
+        field_varint(&mut entry, 2, 1);
+        field_varint(&mut entry, 3, 2);
+        field_bytes(&mut flag, 9, &entry);
+        assert_eq!(matches_item_hint(&flag), None);
         assert_eq!(matches_item_hint(&hint(39, &[(202, 0)])), None);
         assert_eq!(matches_item_hint(&hint(39, &[(202, 1_000_001)])), None);
         let mut fixed = hint(39, &[(202, 1)]);
@@ -968,6 +1069,57 @@ pub(crate) mod tests {
         field_bytes(&mut loose, 13, &details);
         assert_eq!(matches_entity_appear(&entity_appear(2, &[loose])), None);
         assert_eq!(matches_entity_appear(&[]), None);
+    }
+
+    #[test]
+    fn a_gadget_state_is_an_entity_id_beside_small_numbers() {
+        let entity = 0x2000_0000 + 1234;
+        let found = matches_gadget_state(&opening([(2, entity), (3, 203), (7, 1)])).unwrap();
+        assert_eq!(
+            found,
+            GadgetState {
+                entity: entity as u32,
+                entity_field: 2,
+                others: [(3, 203), (7, 1)],
+                count: 2,
+                sent_ms: None,
+            }
+        );
+        assert_eq!(found.others(), [(3, 203), (7, 1)]);
+        // A state of 0 or a flag of 0 is absent on the wire.
+        let mut two = Vec::new();
+        field_varint(&mut two, 3, 201);
+        field_varint(&mut two, 2, entity);
+        let found = matches_gadget_state(&two).unwrap();
+        assert_eq!((found.entity_field, found.others()), (2, &[(3, 201)][..]));
+        let mut alone = Vec::new();
+        field_varint(&mut alone, 2, entity);
+        assert_eq!(matches_gadget_state(&alone).unwrap().others(), []);
+        // Two entity ids, no entity id, a number too large, a repeated
+        // field, a fourth field, a field that is no varint.
+        assert_eq!(
+            matches_gadget_state(&opening([(2, entity), (3, entity + 1), (7, 1)])),
+            None
+        );
+        assert_eq!(
+            matches_gadget_state(&opening([(2, 5), (3, 203), (7, 1)])),
+            None
+        );
+        assert_eq!(
+            matches_gadget_state(&opening([(2, entity), (3, 7004), (7, 1)])),
+            None
+        );
+        assert_eq!(
+            matches_gadget_state(&opening([(2, entity), (2, 203), (7, 1)])),
+            None
+        );
+        let mut four = opening([(2, entity), (3, 203), (7, 1)]);
+        field_varint(&mut four, 9, 1);
+        assert_eq!(matches_gadget_state(&four), None);
+        let mut text = alone.clone();
+        field_bytes(&mut text, 5, b"x");
+        assert_eq!(matches_gadget_state(&text), None);
+        assert_eq!(matches_gadget_state(&[]), None);
     }
 
     #[test]

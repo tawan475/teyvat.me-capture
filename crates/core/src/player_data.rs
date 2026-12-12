@@ -26,6 +26,8 @@ use crate::good::{self, fake_uninitialized_4th_line};
 mod avatar_change;
 mod chests;
 pub use chests::{ChestNews, WORLD_SETTLE_SECS};
+mod objects;
+pub use objects::MAX_OBJECTS;
 mod collections;
 
 pub use collections::{CollectionPart, LoneList};
@@ -787,6 +789,9 @@ pub struct PlayerHandover {
     /// chests: none).
     #[serde(default)]
     chests: chests::ChestState,
+    /// `gi_objects`' world objects this login (absent before them: none).
+    #[serde(default)]
+    objects: objects::ObjectState,
     /// The running client's version ([`PlayerData::note_client_version`]).
     /// Absent in a hand-over from builds before it: the chests' direct
     /// credits then wait for the next login's token request.
@@ -946,6 +951,8 @@ pub struct PlayerData {
     commission_reward: CommissionReward,
     /// `gi_chests`: the chests seen and opened this login.
     chests: chests::ChestState,
+    /// `gi_objects`: the world objects seen this login, with their state.
+    objects: objects::ObjectState,
     /// The running game client's version ("OSRELWin7.2.0_R…"), from its
     /// token request at login; `None` until one came. Not account data:
     /// kept by [`reset`](Self::reset) (the token request comes before the
@@ -993,6 +1000,7 @@ impl PlayerData {
             endgame: endgame::EndgameState::default(),
             commission_reward: CommissionReward::default(),
             chests: chests::ChestState::default(),
+            objects: objects::ObjectState::default(),
             client_version: None,
             sharing: crate::sharing::Sharing::default(),
         }
@@ -1005,6 +1013,9 @@ impl PlayerData {
         // held goes (switched on again, recording starts from then).
         if sharing.off.is_off(crate::sharing::Part::Chests) {
             self.chests.forget_chests();
+        }
+        if sharing.off.is_off(crate::sharing::Part::Objects) {
+            self.objects.forget();
         }
         self.sharing = sharing;
     }
@@ -1050,6 +1061,7 @@ impl PlayerData {
         self.spincrystals = None;
         self.collections = collections::CollectionsState::default();
         self.chests = chests::ChestState::default();
+        self.objects = objects::ObjectState::default();
         self.exploration = exploration::ExplorationState::default();
         self.endgame = endgame::EndgameState::default();
         self.character_equip_guid_map.clear();
@@ -2417,6 +2429,7 @@ impl PlayerData {
             commission_reward: self.commission_reward.clone(),
             login_uid: self.login_uid,
             chests: self.chests.clone(),
+            objects: self.objects.clone(),
             client_version: self.client_version.clone(),
         }
     }
@@ -2468,6 +2481,7 @@ impl PlayerData {
         // The world's owner came with the exploration state: unknown, and
         // nothing is recorded until the scene requests say (contract rule 4).
         self.chests = handover.chests.resumed(self.world_known());
+        self.objects = handover.objects;
         self.client_version = handover.client_version;
         unreadable
     }
@@ -2726,6 +2740,11 @@ impl PlayerData {
             // Tracker uploads only.
             gi_chests: if settings.chests {
                 self.export_chests()
+            } else {
+                None
+            },
+            gi_objects: if settings.chests {
+                self.export_objects()
             } else {
                 None
             },
@@ -3554,6 +3573,8 @@ mod tests {
         endgame: &'static str,
         /// The `chests` map's inside (gadget id → tier); empty leaves it out.
         chests: &'static str,
+        /// The `objects` map's inside (gadget id → kind); empty leaves it out.
+        objects: &'static str,
         /// The item hint reason of a chest's opening; `None` leaves it out.
         chest_credit_reason: Option<u32>,
     }
@@ -3582,7 +3603,7 @@ mod tests {
                     "spincrystals": {{{}}},
                     "recipes": {{{}}},
                     "crafting": {{{}}},
-                    "id_tables": {{{}}}{}{}{}{}
+                    "id_tables": {{{}}}{}{}{}{}{}
                 }}"#,
                 self.affix_map,
                 self.artifact_map,
@@ -3610,6 +3631,11 @@ mod tests {
                     String::new()
                 } else {
                     format!(r#", "chests": {{{}}}"#, self.chests)
+                },
+                if self.objects.is_empty() {
+                    String::new()
+                } else {
+                    format!(r#", "objects": {{{}}}"#, self.objects)
                 },
                 match self.chest_credit_reason {
                     Some(reason) => format!(r#", "chest_credit_reason": {reason}"#),
@@ -8649,24 +8675,217 @@ mod tests {
         assert_eq!(opened[0][7], 1_796_000_006u64);
     }
 
+    /// Game data that knows a Seelie court, a monument and an hourglass
+    /// beside the chests.
+    fn object_data() -> PlayerData {
+        let mut data = PlayerData::new(
+            TestGameData {
+                exploration: r#""cities": [1], "reputation_cities": [1], "offerings": [1],
+                    "areas": [1], "scene_points": {"3": [7], "5": [1], "6": [2]}"#,
+                chests: r#""70211001": 1"#,
+                objects: r#""70710006": 1, "70330402": 2, "70330228": 4"#,
+                ..Default::default()
+            }
+            .build(),
+        );
+        let mut item = Item::new();
+        item.guid = (812_345_678_u64 << 32) | 5;
+        item.item_id = 104_001;
+        item.mut_material().count = 1;
+        data.process_items(&[item]);
+        data.set_clock(1_796_000_000);
+        data
+    }
+
+    fn objects_of(data: &PlayerData) -> serde_json::Value {
+        let (good, _) = data.export_at(&ExportSettings::for_tracker(), NOW_SECS * 1000);
+        serde_json::to_value(&good).unwrap()["gi_objects"].clone()
+    }
+
+    fn appear(gadgets: &[teyvatme_protocol::GadgetSighting]) -> teyvatme_protocol::EntityAppear {
+        teyvatme_protocol::EntityAppear {
+            gadgets: gadgets.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    /// A gadget state notify as 7.2 sends it: the entity at field 2, the
+    /// state at 3 (absent when 0), a flag at 7.
+    fn state_notify(config: u32, state: u32) -> teyvatme_protocol::GadgetState {
+        let mut others = [(0, 0); 2];
+        let mut count = 0;
+        for (field, value) in [(3, state), (7, 1)] {
+            if value != 0 {
+                others[count] = (field, value);
+                count += 1;
+            }
+        }
+        teyvatme_protocol::GadgetState {
+            entity: 67_100_000 + config,
+            entity_field: 2,
+            others,
+            count: count as u8,
+            sent_ms: None,
+        }
+    }
+
+    #[test]
+    fn world_objects_are_kept_with_the_state_last_seen() {
+        let mut data = object_data();
+        assert_eq!(objects_of(&data), serde_json::Value::Null);
+        data.note_scene_entered(3);
+        // A chest and an unknown gadget are not objects.
+        let seen = appear(&[
+            sighting(70_710_006, 133_309_394, 394_001, 0),
+            sighting(70_330_402, 133_309_104, 104_001, 201),
+            sighting(70_211_001, 133_001_005, 5001, 0),
+            sighting(70_999_999, 133_001_005, 5009, 0),
+        ]);
+        assert_eq!(data.note_objects(&seen), 2);
+        assert_eq!(
+            objects_of(&data),
+            serde_json::json!({"seen": [
+                [3, 133_309_104, 104_001, 70_330_402, 2310.12, 250.5, -760.34, 201, 1_796_000_000u64, 2],
+                [3, 133_309_394, 394_001, 70_710_006, 2310.12, 250.5, -760.34, 0, 1_796_000_000u64, 1],
+            ]})
+        );
+        // Seen again as it was: nothing changes, the time stays.
+        data.set_clock(1_796_000_500);
+        assert_eq!(data.note_objects(&seen), 0);
+        assert_eq!(objects_of(&data)["seen"][1][8], 1_796_000_000u64);
+        // Seen in another state: the newest wins, with its time.
+        let lit = appear(&[sighting(70_710_006, 133_309_394, 394_001, 203)]);
+        assert_eq!(data.note_objects(&lit), 1);
+        let listed = objects_of(&data);
+        assert_eq!(listed["seen"][1][7], 203);
+        assert_eq!(listed["seen"][1][8], 1_796_000_500u64);
+        // Never in a saved file.
+        let (file, _) = data.export_at(&ExportSettings::default(), NOW_SECS * 1000);
+        assert!(file.gi_objects.is_none());
+        // Switched off: what was held goes, and nothing is recorded.
+        let mut off = crate::sharing::Sharing::default();
+        off.off.set_shared(crate::sharing::Part::Objects, false);
+        data.set_sharing(off);
+        assert_eq!(objects_of(&data), serde_json::Value::Null);
+        assert_eq!(data.note_objects(&seen), 0);
+    }
+
+    #[test]
+    fn a_state_notify_is_believed_from_the_learned_command_only() {
+        let mut data = object_data();
+        data.note_scene_entered(3);
+        ask_world(&mut data, 812_345_678);
+        data.note_objects(&appear(&[
+            sighting(70_330_228, 133_309_755, 755_001, 0),
+            sighting(70_330_228, 133_309_755, 755_002, 0),
+            sighting(70_710_006, 133_309_394, 394_001, 0),
+        ]));
+        let state_of = |data: &PlayerData, config: u64| {
+            let listed = objects_of(data);
+            let seen = listed["seen"].as_array().unwrap();
+            seen.iter().find(|o| o[2] == config).unwrap()[7]
+                .as_u64()
+                .unwrap()
+        };
+        // The first reading of a command only waits; an entity that is no
+        // held object is nothing.
+        data.set_clock(1_796_000_010);
+        assert!(!data.note_gadget_state(4303, state_notify(755_001, 201)));
+        assert!(!data.note_gadget_state(4303, state_notify(999_999, 201)));
+        assert_eq!(state_of(&data, 755_001), 0);
+        // Another command naming the entity beside a number is not it.
+        assert!(!data.note_gadget_state(25915, state_notify(755_002, 150)));
+        // The second reading of the same command: learned, and both apply.
+        data.set_clock(1_796_000_020);
+        assert!(data.note_gadget_state(4303, state_notify(755_002, 202)));
+        assert_eq!(state_of(&data, 755_001), 201);
+        assert_eq!(state_of(&data, 755_002), 202);
+        // From now on only that command, and a state of 0 (absent) too.
+        assert!(!data.note_gadget_state(25915, state_notify(755_002, 150)));
+        assert_eq!(state_of(&data, 755_002), 202);
+        assert!(data.note_gadget_state(4303, state_notify(755_001, 203)));
+        assert!(!data.note_gadget_state(4303, state_notify(755_001, 203)));
+        assert!(data.note_gadget_state(4303, state_notify(755_002, 0)));
+        assert_eq!(state_of(&data, 755_001), 203);
+        assert_eq!(state_of(&data, 755_002), 0);
+        // The entity in another field is not the learned notify.
+        let mut moved = state_notify(394_001, 203);
+        moved.entity_field = 9;
+        assert!(!data.note_gadget_state(4303, moved));
+        // A new scene: entity ids start over, so an old one names nothing.
+        data.note_scene_entered(3);
+        assert!(!data.note_gadget_state(4303, state_notify(394_001, 203)));
+        assert_eq!(state_of(&data, 394_001), 0);
+    }
+
+    #[test]
+    fn objects_ride_on_the_chest_send_and_follow_the_world_rules() {
+        const T: u64 = 1_796_000_000;
+        let mut data = object_data();
+        data.note_scene_entered(3);
+        ask_world(&mut data, 812_345_678);
+        data.note_objects(&appear(&[sighting(70_710_006, 133_309_394, 394_001, 0)]));
+        // A tracker that does not take objects gets none.
+        assert_eq!(data.chest_news(T, false), ChestNews::Nothing);
+        let ChestNews::News(chests, objects, upto) = data.chest_news(T, true) else {
+            panic!("expected news");
+        };
+        assert!(chests.is_none());
+        assert_eq!(objects.unwrap().seen.unwrap().len(), 1);
+        data.chests_sent(upto);
+        assert_eq!(data.chest_news(T, true), ChestNews::Nothing);
+        // Only what changed since is news.
+        data.note_objects(&appear(&[
+            sighting(70_710_006, 133_309_394, 394_001, 0),
+            sighting(70_330_402, 133_309_104, 104_001, 0),
+        ]));
+        let ChestNews::News(_, objects, upto) = data.chest_news(T, true) else {
+            panic!("expected news");
+        };
+        let seen = objects.unwrap().seen.unwrap();
+        assert_eq!((seen.len(), seen[0].config), (1, 104_001));
+        data.chests_sent(upto);
+        // Joining a host: what its world showed is held, then undone.
+        data.note_scene_entered(3);
+        data.note_objects(&appear(&[
+            sighting(70_330_402, 133_309_104, 104_001, 201),
+            sighting(70_330_228, 133_309_755, 755_001, 203),
+        ]));
+        assert_eq!(data.chest_news(T + 3, true), ChestNews::Held);
+        ask_world(&mut data, 811_111_111);
+        assert_eq!(data.chest_news(T + 3, true), ChestNews::Nothing);
+        assert_eq!(
+            data.note_objects(&appear(&[sighting(70_330_228, 133_309_755, 755_002, 0)])),
+            0
+        );
+        let listed = objects_of(&data);
+        assert_eq!(listed["seen"].as_array().unwrap().len(), 2);
+        assert_eq!(listed["seen"][0][7], 0, "the host's lit monument is undone");
+        // The hand-over carries them.
+        let handover = serde_json::to_string(&data.handover()).unwrap();
+        let mut next = object_data();
+        next.resume(serde_json::from_str(&handover).unwrap());
+        assert_eq!(objects_of(&next), listed);
+    }
+
     /// The chest send: what the tracker has not stored yet, and nothing
     /// that may still turn out to be another player's world's.
     #[test]
     fn chest_news_is_what_the_tracker_has_not_stored() {
         const T: u64 = 1_796_000_000;
-        let news = |data: &PlayerData, now: u64| match data.chest_news(now) {
-            ChestNews::News(chests, upto) => (serde_json::to_value(&chests).unwrap(), upto),
+        let news = |data: &PlayerData, now: u64| match data.chest_news(now, false) {
+            ChestNews::News(chests, _, upto) => (serde_json::to_value(&chests).unwrap(), upto),
             other => panic!("expected news, got {other:?}"),
         };
         let mut data = chest_data();
-        assert_eq!(data.chest_news(T), ChestNews::Nothing);
+        assert_eq!(data.chest_news(T, false), ChestNews::Nothing);
         data.note_scene_entered(3);
         data.note_gadgets(&[
             sighting(70_211_001, 133_001_005, 5001, 0),
             sighting(70_211_012, 133_001_005, 5002, 0),
         ]);
         // Whose world this is has not been said at all yet.
-        assert_eq!(data.chest_news(T + 60), ChestNews::Held);
+        assert_eq!(data.chest_news(T + 60, false), ChestNews::Held);
         ask_world(&mut data, 812_345_678);
         let (first, upto) = news(&data, T);
         assert_eq!(first["seen"].as_array().unwrap().len(), 2);
@@ -8674,10 +8893,10 @@ mod tests {
         // A send that failed changes nothing: the same news again.
         assert_eq!(news(&data, T).0, first);
         data.chests_sent(upto);
-        assert_eq!(data.chest_news(T), ChestNews::Nothing);
+        assert_eq!(data.chest_news(T, false), ChestNews::Nothing);
         // The same chests appearing again as they were are no news.
         data.note_gadgets(&[sighting(70_211_001, 133_001_005, 5001, 0)]);
-        assert_eq!(data.chest_news(T), ChestNews::Nothing);
+        assert_eq!(data.chest_news(T, false), ChestNews::Nothing);
         // An opening: only that chest, in the snapshot's own shape.
         assert!(data.note_chest_opening(opening(133_001_005, 5001, 3)));
         let (second, upto) = news(&data, T);
@@ -8693,7 +8912,7 @@ mod tests {
         assert_eq!(fourth["opened"].as_array().unwrap().len(), 1);
         assert_eq!(fourth["opened"][0][2], 5002);
         data.chests_sent(later);
-        assert_eq!(data.chest_news(T), ChestNews::Nothing);
+        assert_eq!(data.chest_news(T, false), ChestNews::Nothing);
         // The whole lists still ride on the snapshot.
         assert_eq!(chests_of(&data)["opened"].as_array().unwrap().len(), 2);
 
@@ -8701,7 +8920,10 @@ mod tests {
         // are held only for the settle time after the scene enter.
         data.note_scene_entered(3);
         data.note_gadgets(&[sighting(70_211_001, 133_001_007, 7001, 0)]);
-        assert_eq!(data.chest_news(T + WORLD_SETTLE_SECS - 1), ChestNews::Held);
+        assert_eq!(
+            data.chest_news(T + WORLD_SETTLE_SECS - 1, false),
+            ChestNews::Held
+        );
         assert_eq!(news(&data, T + WORLD_SETTLE_SECS).0["seen"][0][2], 7001);
         // A scene request naming the owner ends the wait at once.
         ask_world(&mut data, 812_345_678);
@@ -8712,19 +8934,22 @@ mod tests {
         // it is held, then undone, and never sent.
         data.note_scene_entered(3);
         data.note_gadgets(&[sighting(70_211_001, 133_001_009, 9001, 0)]);
-        assert_eq!(data.chest_news(T + 3), ChestNews::Held);
+        assert_eq!(data.chest_news(T + 3, false), ChestNews::Held);
         ask_world(&mut data, 811_111_111);
-        assert_eq!(data.chest_news(T + 3), ChestNews::Held);
-        assert_eq!(data.chest_news(T + 600), ChestNews::Held);
+        assert_eq!(data.chest_news(T + 3, false), ChestNews::Nothing);
+        assert_eq!(data.chest_news(T + 600, false), ChestNews::Nothing);
         // Home again: nothing of the host's world is news.
         data.note_scene_entered(3);
         ask_world(&mut data, 812_345_678);
-        assert_eq!(data.chest_news(T + 700), ChestNews::Nothing);
+        assert_eq!(data.chest_news(T + 700, false), ChestNews::Nothing);
 
         // The switch off: nothing goes.
         data.note_gadgets(&[sighting(70_211_001, 133_001_010, 10_001, 0)]);
         share_chests(&mut data, false);
-        assert!(!matches!(data.chest_news(T + 800), ChestNews::News(..)));
+        assert!(!matches!(
+            data.chest_news(T + 800, false),
+            ChestNews::News(..)
+        ));
     }
 
     #[test]
@@ -8827,6 +9052,46 @@ mod tests {
                 .unwrap()
                 .contains_key("gi_achievement_counts")
         );
+    }
+
+    #[test]
+    fn the_objects_contract_fixture_is_what_the_export_writes_and_reads() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/gi-objects-fixture.json"))
+                .unwrap();
+        // An upload: read and written back the same, but for the element
+        // past the tenth, which a reader ignores.
+        let good: good::Good = serde_json::from_value(fixture["upload"].clone()).unwrap();
+        let written = serde_json::to_value(&good).unwrap();
+        let mut expected = fixture["upload"]["gi_objects"].clone();
+        for tuple in expected["seen"].as_array_mut().unwrap() {
+            tuple.as_array_mut().unwrap().truncate(10);
+        }
+        assert_eq!(written["gi_objects"], expected);
+        let families: Vec<u8> = good
+            .gi_objects
+            .unwrap()
+            .seen
+            .unwrap()
+            .iter()
+            .map(|object| object.family)
+            .collect();
+        assert_eq!(families, [6, 1, 2, 3, 4, 5, 7]);
+        // A chest send with objects alone.
+        let live = crate::live::ChestsRequest {
+            v: 1,
+            uid: Some(812_345_678),
+            session: "FIXTUREsession01".to_string(),
+            gi_chests: None,
+            gi_objects: serde_json::from_value(fixture["live"]["gi_objects"].clone()).unwrap(),
+        };
+        assert_eq!(serde_json::to_value(&live).unwrap(), fixture["live"]);
+        // Switched off: the key is absent and gi_off names it.
+        let off: good::Good = serde_json::from_value(fixture["off"].clone()).unwrap();
+        assert!(off.gi_objects.is_none());
+        assert_eq!(off.gi_off, Some(vec!["gi_objects".to_string()]));
+        // Fewer than 10 numbers is no object.
+        assert!(serde_json::from_value::<good::Good>(fixture["tooShort"].clone()).is_err());
     }
 
     #[test]

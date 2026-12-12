@@ -503,7 +503,12 @@ class Tracker(private val context: Context, private val prefs: Prefs, private va
         val next = NativeBridge.liveNextTick(live)
         if (next < 0 || System.currentTimeMillis() < next) return
         val action =
-            NativeBridge.liveTick(live, finalBatchApi == Links.trackerApi, chestSendsApi == Links.trackerApi) ?: return
+            NativeBridge.liveTick(
+                live,
+                finalBatchApi == Links.trackerApi,
+                chestSendsApi == Links.trackerApi,
+                objectSendsApi == Links.trackerApi,
+            ) ?: return
         when {
             action.startsWith("S") -> {
                 val ticket = action.substring(1).substringBefore('\n').toLongOrNull() ?: return
@@ -861,11 +866,16 @@ class Tracker(private val context: Context, private val prefs: Prefs, private va
     @Volatile
     private var chestSendsApi: String? = null
 
+    /** The tracker address whose chest route takes world objects too (`upload.liveObjects`), this run. */
+    @Volatile
+    private var objectSendsApi: String? = null
+
     /** Read `upload.gzip`, `upload.finalBatch` and `upload.liveChests` from a verify-key, whoami or import answer; the newest answer decides. */
     private fun noteUploadOptions(answer: JSONObject) {
         gzipApi = if (acceptsGzip(answer)) Links.trackerApi else null
         finalBatchApi = if (acceptsFinalBatch(answer)) Links.trackerApi else null
         chestSendsApi = if (acceptsChestSends(answer)) Links.trackerApi else null
+        objectSendsApi = if (acceptsObjectSends(answer)) Links.trackerApi else null
     }
 
     // -- the refresh token, encrypted -----------------------------------------------
@@ -959,6 +969,10 @@ internal fun acceptsFinalBatch(answer: JSONObject): Boolean =
 /** Whether a tracker answer says it takes chest sends (the desktop's `accepts_chest_sends`). */
 internal fun acceptsChestSends(answer: JSONObject): Boolean =
     uploadOption(answer, "liveChests", JSONObject::optJSONObject, JSONObject::opt)
+
+/** Whether a tracker answer says its chest route takes world objects too (the desktop's `accepts_object_sends`). */
+internal fun acceptsObjectSends(answer: JSONObject): Boolean =
+    uploadOption(answer, "liveObjects", JSONObject::optJSONObject, JSONObject::opt)
 
 /**
  * `upload.<option>` is `true` at the top of [answer] or in the old backend's `data` wrapper.

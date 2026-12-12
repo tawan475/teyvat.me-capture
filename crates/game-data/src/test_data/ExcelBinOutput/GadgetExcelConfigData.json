@@ -26,6 +26,16 @@
     "type": "Gadget"
   },
   {
+    "id": 70710006,
+    "jsonName": "SceneObj_Gear_Other_Lamp_Post",
+    "type": "Worktop"
+  },
+  {
+    "id": 70330402,
+    "jsonName": "SceneObj_Gear_Operator_WindTablet",
+    "type": "Gear"
+  },
+  {
     "id": 70211099,
     "type": "Chest"
   }

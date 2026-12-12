@@ -301,6 +301,8 @@
     <string name="share_part_miliastra_line">Completi posseduti</string>
     <string name="share_part_chests">Bauli</string>
     <string name="share_part_chests_line">Bauli visti e aperti, dove si trovano e cosa hanno dato. Solo caricamenti, mai nei file salvati</string>
+    <string name="share_part_objects">Rompicapi e Seelie</string>
+    <string name="share_part_objects_line">Giardini delle Seelie, monumenti, torce, clessidre, sfide e cumuli di rocce visti, dove si trovano e se sono completati. Solo caricamenti, mai nei file salvati</string>
     <string name="update_mode_label">Quando esce una nuova versione</string>
     <string name="update_mode_install">Si installa da sola</string>
     <string name="update_mode_install_line">La scarica e la verifica; tocca «Installa ora»</string>

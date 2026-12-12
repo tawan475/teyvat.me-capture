@@ -859,7 +859,7 @@ pub extern "system" fn Java_me_teyvat_app_NativeBridge_liveNextTick(
         .unwrap_or(-1)
 }
 
-/// `NativeBridge.liveTick(live, finalBatch, chestSends)`: `"S<ticket>\n<GOOD JSON>"`
+/// `NativeBridge.liveTick(live, finalBatch, chestSends, objectSends)`: `"S<ticket>\n<GOOD JSON>"`
 /// (a snapshot), `"B\n<delta JSON>"` (a batch for `/irminsul/changes`),
 /// `"A\n<attach JSON>"` (the endgame parts for `/irminsul/attach`),
 /// `"C<stamp>\n<chests JSON>"` (opened chests for `/irminsul/chests`), or null.
@@ -870,9 +870,15 @@ pub extern "system" fn Java_me_teyvat_app_NativeBridge_liveTick(
     live: jboolean,
     final_batch: jboolean,
     chest_sends: jboolean,
+    object_sends: jboolean,
 ) -> jstring {
     let action = decoder::get()
-        .live_tick(live != 0, final_batch != 0, chest_sends != 0)
+        .live_tick(
+            live != 0,
+            final_batch != 0,
+            chest_sends != 0,
+            object_sends != 0,
+        )
         .unwrap_or_else(|e| {
             log::error!("live sync: {e:#}");
             None

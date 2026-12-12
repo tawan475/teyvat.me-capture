@@ -153,6 +153,14 @@ export interface Leyline {
    * opened chest at once in a chest send (section 1c); the snapshots still carry the whole lists.
    */
   gi_chests?: GiChests
+  /**
+   * [1.18.11] The puzzle and exploration objects this login's packets showed in the player's own
+   * world, with the state each was last seen in. Tracker uploads only (never in a file Capture
+   * saves or copies); absent when the switch is off (then `gi_off` names it) or nothing was seen
+   * this login, never `{}`. A tracker that says `upload.liveObjects` also gets them in chest sends
+   * (section 1c).
+   */
+  gi_objects?: GiObjects
 }
 
 // ── GOOD's own shapes ─────────────────────────────────────────────── [GOOD]
@@ -709,7 +717,16 @@ export interface LeylineChests {
   uid?: number
   /** The login's session id (`GiCapture.session`). */
   session: string
-  gi_chests: GiChests
+  /** [1.18.11] Left out when only world objects are news (only to a tracker that takes them). */
+  gi_chests?: GiChests
+  /**
+   * [1.18.11] Only to a tracker whose answers carry `upload: { liveObjects: true }`, with the
+   * Puzzles and Seelie switch on: the objects new or changed since the last stored chest send, in
+   * the snapshot's own tuples. An object whose state changed in view (a puzzle solved, a Seelie
+   * brought home) starts a send at once; objects only seen start one at most every 60 seconds,
+   * and any chest send carries them. Idempotent like the chests: an entry may come again.
+   */
+  gi_objects?: GiObjects
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -888,6 +905,39 @@ export type ChestSeen = number[]
  */
 export type ChestOpened = (number | number[])[]
 
+// ── gi_objects ───────────────────────────────────────────────── [1.18.11]
+
+/**
+ * Contract v1. `seen` is left out when empty, never `[]`; by scene, group, config; at most 4,000.
+ * Only gadgets whose GadgetExcel name is one of these families: Seelie courts
+ * (`…Gear_Other_Lamp_Post…`), elemental monuments (`…Gear_Operator_<Element>Tablet…`), torch
+ * puzzle bases, `Desert_HourGlass`, challenge starters, rock piles and sand piles. Capture sends
+ * what the game said and no verdict: whether a state means "done" is the reader's rule per
+ * gadget. Nothing is recorded in another player's world. A new login starts the list empty, so
+ * an object absent from it was not seen this login, never "gone" or "done".
+ */
+export interface GiObjects {
+  seen?: ObjectSeen[]
+}
+/**
+ * `[scene, group, config, gadget, x, y, z, state, time, family, ...later fields]`. A tuple may
+ * grow: read the first 10 numbers and ignore the rest; fewer than 10 is invalid.
+ * - scene: the scene id (3 Teyvat…), 0 when Capture does not know it.
+ * - group, config: the object's identity (positive integers below 2^31).
+ * - gadget: its gadget id (GadgetExcelConfigData).
+ * - x, y, z: its position in game units, rounded to 2 decimals (y is height).
+ * - state: the gadget state the game last sent, as sent (0 when the game left it out). Seen on
+ *   7.2: a Seelie court 0 empty / 201 Seelie on its way / 203 home; a monument 0 unlit / 201 lit /
+ *   202 locked (monuments of an unsolved puzzle go back to 0); an hourglass 0 / 201, 202 steps /
+ *   203 done; a rock or sand pile always 0 (it is gone once broken, so present = not done).
+ * - time: whole unix seconds when Capture first saw the object in this state this login, or when
+ *   the game announced the change.
+ * - family: what the object is: 1 Seelie court, 2 elemental monument, 3 torch puzzle, 4 desert
+ *   hourglass, 5 time trial starter, 6 rock pile, 7 sand pile. Numbers are only appended; ignore
+ *   a family you do not know.
+ */
+export type ObjectSeen = number[]
+
 // ── gi_off ──────────────────────────────────────────────────────── [1.18]
 
 /** A part a tracker upload can leave out. Names are only ever appended. */
@@ -916,3 +966,5 @@ export type GiOffPart =
   | 'gi_miliastra'
   /** [1.18.8] On by default; a user can switch it off. */
   | 'gi_chests'
+  /** [1.18.11] On by default; a user can switch it off. */
+  | 'gi_objects'

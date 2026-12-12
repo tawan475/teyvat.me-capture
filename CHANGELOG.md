@@ -2,6 +2,20 @@
 
 Each release's section is its GitHub release notes (`.github/workflows/release.yaml`).
 
+## 1.18.11
+
+- Capture can tell the tracker which puzzles and Seelie you have and have
+  not finished, for its map: Seelie courts, elemental monuments, torch
+  puzzles, hourglasses, challenge starters and rock piles it saw in your
+  own world, where they are, and the state the game reported
+  (`gi_objects`). It is a new switch, Puzzles and Seelie, in
+  Settings › Sharing, on by default. It goes with tracker uploads only,
+  never into a file you save or copy, and nothing is recorded in another
+  player's world. The tracker's map uses it to take a wrong Found mark off.
+- A chest's drops now include an item you got for the first time, such as
+  the furnishing blueprint of a Remarkable chest. The game marks such an
+  item as new, and Capture left it out.
+
 ## 1.18.10
 
 - A chest you open is sent to the tracker at once, so the map marks it

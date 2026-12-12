@@ -59,6 +59,11 @@ pub enum Part {
     /// [`CHESTS_DEFAULT_ON`] until the user picks; the presets leave it as
     /// it is.
     Chests,
+    /// `gi_objects`: the world objects seen (Seelie courts, monuments,
+    /// torch puzzles, hourglasses, challenges, rock and sand piles), where,
+    /// and their state. Tracker uploads only, never in a saved file. On
+    /// until switched off; like the chests, the presets leave it as it is.
+    Objects,
 }
 
 /// Whether the chests switch ([`Part::Chests`]) is on for an install that
@@ -77,7 +82,7 @@ pub const CHESTS_ON: &str = "+gi_chests";
 pub const CHESTS_OFF: &str = "-gi_chests";
 
 impl Part {
-    pub const ALL: [Part; 17] = [
+    pub const ALL: [Part; 18] = [
         Part::Characters,
         Part::Weapons,
         Part::Artifacts,
@@ -95,6 +100,7 @@ impl Part {
         Part::Events,
         Part::Miliastra,
         Part::Chests,
+        Part::Objects,
     ];
 
     /// The four Genshin Optimizer sections ("Builds only" keeps these and
@@ -126,6 +132,7 @@ impl Part {
             Part::Events => "gi_events",
             Part::Miliastra => "gi_miliastra",
             Part::Chests => "gi_chests",
+            Part::Objects => "gi_objects",
         }
     }
 
@@ -253,18 +260,21 @@ impl PartsOff {
         Self(off)
     }
 
-    /// The switches the presets read and set: all but the chests, which
-    /// no preset changes (they stay as the user left them).
+    /// The switches the presets read and set: all but the chests and the
+    /// world objects, which no preset changes (they stay as the user left
+    /// them).
     pub fn preset_parts(&self) -> Self {
         let mut parts = self.clone();
         parts.0.remove(&Part::Chests);
+        parts.0.remove(&Part::Objects);
         parts
     }
 
-    /// `self` with the chests switch as `current` has it: what picking a
-    /// preset leaves.
+    /// `self` with the chests and world objects switches as `current` has
+    /// them: what picking a preset leaves.
     pub fn keeping_chests_of(mut self, current: &PartsOff) -> Self {
         self.set_shared(Part::Chests, current.is_shared(Part::Chests));
+        self.set_shared(Part::Objects, current.is_shared(Part::Objects));
         self
     }
 }
@@ -391,6 +401,9 @@ impl Sharing {
         if off(Part::Chests) {
             good.gi_chests = None;
         }
+        if off(Part::Objects) {
+            good.gi_objects = None;
+        }
         good.gi_off = Some(self.off.names());
     }
 }
@@ -422,6 +435,7 @@ mod tests {
                 "gi_events",
                 "gi_miliastra",
                 "gi_chests",
+                "gi_objects",
             ]
         );
         for part in Part::ALL {
@@ -441,11 +455,11 @@ mod tests {
     fn everything_is_shared_until_something_is_switched_off() {
         let mut off = all_shared();
         assert!(off.all_shared());
-        assert_eq!(off.shared_count(), 17);
+        assert_eq!(off.shared_count(), 18);
         assert!(off.names().is_empty());
         off.set_shared(Part::Teapot, false);
         off.set_shared(Part::Profile, false);
-        assert_eq!(off.shared_count(), 15);
+        assert_eq!(off.shared_count(), 16);
         // In the contract's order, whatever order they were switched in.
         assert_eq!(off.names(), ["gi_player.profile", "gi_teapot"]);
         off.set_shared(Part::Teapot, true);
@@ -526,10 +540,23 @@ mod tests {
             builds.preset_parts(),
             PartsOff::builds_only().preset_parts()
         );
+        // The world objects too: on until switched off, whatever preset.
+        assert!(builds.is_shared(Part::Objects));
+        assert!(
+            serde_json::from_str::<PartsOff>(r#"["gi_teapot"]"#)
+                .unwrap()
+                .is_shared(Part::Objects)
+        );
         let mut chests_off = PartsOff::default();
         chests_off.set_shared(Part::Chests, false);
+        chests_off.set_shared(Part::Objects, false);
+        assert_eq!(
+            serde_json::to_string(&chests_off).unwrap(),
+            r#"["gi_objects","-gi_chests"]"#
+        );
         let everything = all_shared().keeping_chests_of(&chests_off);
         assert!(everything.is_off(Part::Chests));
+        assert!(everything.is_off(Part::Objects));
         assert_eq!(everything.preset_parts(), all_shared());
     }
 
@@ -586,6 +613,7 @@ mod tests {
             Part::Events => &["gi_events"],
             Part::Miliastra => &["gi_miliastra"],
             Part::Chests => &["gi_chests"],
+            Part::Objects => &["gi_objects"],
         }
     }
 

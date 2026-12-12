@@ -78,9 +78,9 @@ pub use crate::anecdotes::{
     matches_anecdote_get_data_rsp,
 };
 pub use crate::chests::{
-    ChestOpening, DropSighting, EntityAppear, GROUP_IDS, GadgetSighting, ItemHint, SCENE_IDS,
-    header_sent_ms, matches_chest_opening, matches_enter_scene, matches_entity_appear,
-    matches_item_hint,
+    ChestOpening, DropSighting, EntityAppear, GROUP_IDS, GadgetSighting, GadgetState, ItemHint,
+    SCENE_IDS, header_sent_ms, matches_chest_opening, matches_enter_scene, matches_entity_appear,
+    matches_gadget_state, matches_item_hint,
 };
 pub use crate::collections::{
     AranaraState, ArchiveTab, AvatarWardrobe, BossList, DefeatCount, EndingState, EventInfo,
@@ -2083,6 +2083,10 @@ pub enum CommandMatch {
     /// The scene the player entered (see [`matches_enter_scene`]). Never
     /// produced by [`classify_command`].
     SceneEntered(u32),
+    /// A gadget state notify candidate (see [`matches_gadget_state`]),
+    /// believed only for a world object held this login. Never produced by
+    /// [`classify_command`].
+    GadgetState(GadgetState),
 }
 
 impl CommandMatch {
@@ -2149,6 +2153,7 @@ impl CommandMatch {
             Self::ChestOpening(_) => "chest opening",
             Self::ItemHint(_) => "item hint",
             Self::SceneEntered(_) => "scene entered",
+            Self::GadgetState(_) => "gadget state",
         }
     }
 

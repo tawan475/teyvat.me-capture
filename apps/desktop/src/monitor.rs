@@ -2060,6 +2060,13 @@ impl Monitor {
         if applied.chest_opened {
             self.live.note_chest_opened();
         }
+        // World objects ride on chest sends where the tracker takes them.
+        if applied.object_seen {
+            self.live.note_object_seen();
+        }
+        if applied.object_changed {
+            self.live.note_object_changed();
+        }
         if !applied.any() {
             return;
         }
@@ -2693,6 +2700,8 @@ impl Monitor {
         let final_batch = final_batches(&state.tracker_api_url);
         self.live
             .set_chest_sends(chest_sends(&state.tracker_api_url));
+        self.live
+            .set_object_sends(object_sends(&state.tracker_api_url));
         let action = self.live.tick(live_enabled(&state), final_batch, now, || {
             let (good, _, keyed) = player_data.live_export(now);
             Some((good, keyed))
@@ -2724,19 +2733,22 @@ impl Monitor {
                     _ => self.live.attach_answered(AttachAnswer::Dropped, now),
                 }
             }
-            Action::Chests { session } => match self.player_data.chest_news(now / 1000) {
-                ChestNews::News(gi_chests, upto) => {
-                    let request = ChestsRequest {
-                        v: 1,
-                        uid: self.player_data.attach_uid(),
-                        session,
-                        gi_chests,
-                    };
-                    self.spawn_chests(&state, credential, request, upto);
+            Action::Chests { session, objects } => {
+                match self.player_data.chest_news(now / 1000, objects) {
+                    ChestNews::News(gi_chests, gi_objects, upto) => {
+                        let request = ChestsRequest {
+                            v: 1,
+                            uid: self.player_data.attach_uid(),
+                            session,
+                            gi_chests,
+                            gi_objects,
+                        };
+                        self.spawn_chests(&state, credential, request, upto);
+                    }
+                    ChestNews::Held => self.live.chests_held(false, now),
+                    ChestNews::Nothing => self.live.chests_held(true, now),
                 }
-                ChestNews::Held => self.live.chests_held(false, now),
-                ChestNews::Nothing => self.live.chests_held(true, now),
-            },
+            }
         }
     }
 
@@ -2749,8 +2761,21 @@ impl Monitor {
         upto: u64,
     ) {
         tracing::info!(
-            seen = request.gi_chests.seen.as_ref().map_or(0, Vec::len),
-            opened = request.gi_chests.opened.as_ref().map_or(0, Vec::len),
+            seen = request
+                .gi_chests
+                .as_ref()
+                .and_then(|chests| chests.seen.as_ref())
+                .map_or(0, Vec::len),
+            opened = request
+                .gi_chests
+                .as_ref()
+                .and_then(|chests| chests.opened.as_ref())
+                .map_or(0, Vec::len),
+            objects = request
+                .gi_objects
+                .as_ref()
+                .and_then(|objects| objects.seen.as_ref())
+                .map_or(0, Vec::len),
             "live sync: sending chests"
         );
         let client = self.http.clone();
@@ -3546,6 +3571,10 @@ static FINAL_BATCHES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// says so, the chests reach it only in snapshots.
 static CHEST_SENDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// The trackers (by origin) whose chest route takes world objects too
+/// (`upload.liveObjects`).
+static OBJECT_SENDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 fn tracker_origin(url: &str) -> Option<String> {
     let url = reqwest::Url::parse(url.trim()).ok()?;
     Some(url.origin().ascii_serialization())
@@ -3564,6 +3593,7 @@ pub(crate) fn note_upload_options(url: &str, body: &str) {
         (&GZIP_UPLOADS, crate::live::accepts_gzip(&answer)),
         (&FINAL_BATCHES, crate::live::accepts_final_batch(&answer)),
         (&CHEST_SENDS, crate::live::accepts_chest_sends(&answer)),
+        (&OBJECT_SENDS, crate::live::accepts_object_sends(&answer)),
     ] {
         let Ok(mut held) = held.lock() else {
             continue;
@@ -3593,6 +3623,15 @@ pub(crate) fn chest_sends(url: &str) -> bool {
         return false;
     };
     CHEST_SENDS.lock().is_ok_and(|held| held.contains(&origin))
+}
+
+/// Whether the tracker at `url` takes world objects in a chest send
+/// ([`crate::live::LiveSync::note_object_changed`]).
+pub(crate) fn object_sends(url: &str) -> bool {
+    let Some(origin) = tracker_origin(url) else {
+        return false;
+    };
+    OBJECT_SENDS.lock().is_ok_and(|held| held.contains(&origin))
 }
 
 /// Whether a stored batch of `changes` changes is worth the routine toast:

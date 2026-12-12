@@ -301,6 +301,8 @@
     <string name="share_part_miliastra_line">Kostum yang dimiliki</string>
     <string name="share_part_chests">Peti harta karun</string>
     <string name="share_part_chests_line">Peti harta karun yang terlihat dan dibuka, lokasinya, dan isinya. Hanya unggahan, tidak pernah di file tersimpan</string>
+    <string name="share_part_objects">Teka-teki dan Seelie</string>
+    <string name="share_part_objects_line">Taman Seelie, monumen, obor, jam pasir, tantangan, dan tumpukan batu yang terlihat, lokasinya, dan apakah sudah selesai. Hanya unggahan, tidak pernah di file tersimpan</string>
     <string name="update_mode_label">Saat versi baru rilis</string>
     <string name="update_mode_install">Pasang otomatis</string>
     <string name="update_mode_install_line">Mengunduh dan memeriksanya; ketuk “Pasang sekarang”</string>

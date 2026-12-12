@@ -16,7 +16,7 @@ class SharingTest {
             listOf(
                 "characters", "weapons", "artifacts", "materials", "gi_player.profile", "gi_player.numbers",
                 "gi_achievements", "gi_anecdotes", "gi_tasks", "gi_endgame", "gi_exploration", "gi_collections",
-                "gi_wardrobe", "gi_teapot", "gi_events", "gi_miliastra", "gi_chests",
+                "gi_wardrobe", "gi_teapot", "gi_events", "gi_miliastra", "gi_chests", "gi_objects",
             ),
             SharePart.entries.map { it.key },
         )

@@ -253,6 +253,9 @@ pub enum Action {
     /// to send yet, else [`LiveSync::chests_answered`].
     Chests {
         session: String,
+        /// The tracker takes the world objects in the same send
+        /// ([`accepts_object_sends`]).
+        objects: bool,
     },
 }
 
@@ -267,7 +270,15 @@ pub struct ChestsRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uid: Option<u32>,
     pub session: String,
-    pub gi_chests: crate::good::GiChests,
+    /// Left out when only world objects are news (a tracker that takes
+    /// them); always there for a tracker that does not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gi_chests: Option<crate::good::GiChests>,
+    /// The world objects seen or changed since the last stored send
+    /// (`gi_objects`, Capture 1.18.11), only where the tracker said
+    /// `upload.liveObjects`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gi_objects: Option<crate::good::GiObjects>,
 }
 
 /// The tracker's answer to a chest send, as far as live sync cares.
@@ -318,6 +329,11 @@ impl ChestsAnswer {
 /// How long a chest send waits when the chests are held back (whose world
 /// this is has not been said yet) before looking again.
 pub const CHESTS_HELD_MS: u64 = 2_000;
+
+/// The least time between two chest sends that only world objects seen
+/// (not changed in view, no chest opened) ask for: walking through a new
+/// area shows one every few seconds.
+pub const OBJECTS_SEEN_GAP_MS: u64 = 60_000;
 
 /// The attach request (`POST /irminsul/attach`, Capture 1.17.21): the
 /// endgame parts the game sends only when a screen is opened, after the
@@ -415,6 +431,13 @@ pub fn accepts_final_batch(answer: &serde_json::Value) -> bool {
 /// snapshots, as every tracker did before.
 pub fn accepts_chest_sends(answer: &serde_json::Value) -> bool {
     upload_option(answer, "liveChests")
+}
+
+/// Whether a tracker answer says its chest route takes world objects too
+/// (`gi_objects` beside `gi_chests`): `upload.liveObjects`. A tracker that
+/// does not say so gets them only in snapshots.
+pub fn accepts_object_sends(answer: &serde_json::Value) -> bool {
+    upload_option(answer, "liveObjects")
 }
 
 /// `upload.<option>` is `true` in `answer` or its `data` wrapper.
@@ -566,6 +589,14 @@ pub struct LiveSync {
     chest_backoff_ms: u64,
     /// The tracker answered that it has no chest route.
     chest_sends_off: bool,
+    /// The tracker's word for world objects in chest sends
+    /// ([`Self::set_object_sends`]).
+    object_word: bool,
+    /// A world object was seen and no chest send was started since: one
+    /// goes once [`Self::object_next_ms`] is reached.
+    object_seen_wanted: bool,
+    /// The earliest a chest send that only seen objects ask for goes.
+    object_next_ms: u64,
 }
 
 const DAY_MS: u64 = 86_400_000;
@@ -658,11 +689,47 @@ impl LiveSync {
         }
     }
 
+    /// The tracker's word for world objects in chest sends
+    /// ([`accepts_object_sends`]), as the app last heard it. Without it no
+    /// chest send carries or is started by an object.
+    pub fn set_object_sends(&mut self, word: bool) {
+        self.object_word = word;
+    }
+
+    /// A world object's state changed in view (a puzzle solved, a Seelie
+    /// brought home). Where the tracker takes objects, a chest send goes at
+    /// the next tick, like an opened chest's.
+    pub fn note_object_changed(&mut self) {
+        if self.login.is_some() && self.object_word {
+            self.chest_send_wanted = true;
+        }
+    }
+
+    /// A world object was seen for the first time this login, or in another
+    /// state than last time. Where the tracker takes objects, a chest send
+    /// goes for it, at most one per [`OBJECTS_SEEN_GAP_MS`]; a send that
+    /// goes sooner for another reason carries it.
+    pub fn note_object_seen(&mut self) {
+        if self.login.is_some() && self.object_word {
+            self.object_seen_wanted = true;
+        }
+    }
+
+    /// When the wanted chest send may go at the earliest, or `None` when
+    /// none is wanted.
+    fn chest_want_at(&self) -> Option<u64> {
+        if self.chest_send_wanted {
+            Some(0)
+        } else {
+            self.object_seen_wanted.then_some(self.object_next_ms)
+        }
+    }
+
     /// Whether a chest send goes now: the tracker takes them, live sync is
     /// on, one is wanted, none in flight, no snapshot due or in flight (it
     /// carries the chests), no wait running.
     fn chest_send_due(&self, live_enabled: bool, now_ms: u64) -> bool {
-        self.chest_send_wanted
+        self.chest_want_at().is_some_and(|at| now_ms >= at)
             && self.chest_word
             && live_enabled
             && !self.chest_sends_off
@@ -705,6 +772,7 @@ impl LiveSync {
             ChestsAnswer::Unsupported => {
                 self.chest_sends_off = true;
                 self.chest_send_wanted = false;
+                self.object_seen_wanted = false;
             }
         }
     }
@@ -769,7 +837,9 @@ impl LiveSync {
             attach_wanted: self.attach_wanted,
             endgame_unacked: Some(self.endgame_unacked),
             chests_unacked: Some(self.chests_unacked),
-            chest_send_wanted: Some(self.chest_send_wanted || self.chest_flight),
+            chest_send_wanted: Some(
+                self.chest_send_wanted || self.chest_flight || self.object_seen_wanted,
+            ),
         })
     }
 
@@ -892,6 +962,7 @@ impl LiveSync {
         // The logout snapshot carries the chests: no chest send for a login
         // that is over.
         self.chest_send_wanted = false;
+        self.object_seen_wanted = false;
         // Chests news counts as open: no batch carries it, so without the
         // logout snapshot it would be lost (contract rule 11).
         let journal_open = self.journal.as_ref().is_some_and(|journal| journal.seq > 0)
@@ -1122,15 +1193,27 @@ impl LiveSync {
         if self.attach_wanted && !self.attach_flight && self.wanted.is_none() {
             return Some(self.attach_retry_at_ms.max(now_ms));
         }
-        if self.chest_send_wanted
-            && self.chest_word
-            && live_enabled
-            && !self.chest_sends_off
-            && !self.chest_flight
-            && self.wanted.is_none()
-        {
-            return Some(self.chest_retry_at_ms.max(now_ms));
+        // A chest send waiting for its time (objects only seen) must not
+        // hold a batch that is due sooner: the earlier of the two.
+        let chests = self
+            .chest_want_at()
+            .filter(|_| {
+                self.chest_word
+                    && live_enabled
+                    && !self.chest_sends_off
+                    && !self.chest_flight
+                    && self.wanted.is_none()
+            })
+            .map(|at| self.chest_retry_at_ms.max(at).max(now_ms));
+        let batch = self.next_batch_ms(live_enabled, now_ms);
+        match (chests, batch) {
+            (Some(chests), Some(batch)) => Some(chests.min(batch)),
+            (chests, batch) => chests.or(batch),
         }
+    }
+
+    /// When the next batch may be due, or `None` with nothing to batch.
+    fn next_batch_ms(&self, live_enabled: bool, now_ms: u64) -> Option<u64> {
         if !live_enabled || !self.is_live(now_ms) || self.wanted.is_some() {
             return None;
         }
@@ -1222,9 +1305,12 @@ impl LiveSync {
             && let Some(login) = &self.login
         {
             self.chest_send_wanted = false;
+            self.object_seen_wanted = false;
+            self.object_next_ms = now_ms + OBJECTS_SEEN_GAP_MS;
             self.chest_flight = true;
             return Action::Chests {
                 session: login.session.clone(),
+                objects: self.object_word,
             };
         }
         if !live_enabled || !self.is_live(now_ms) || self.wanted.is_some() {
@@ -2677,9 +2763,76 @@ mod tests {
     }
 
     #[test]
+    fn world_objects_start_a_chest_send_where_the_tracker_takes_them() {
+        let send = |session: &str, objects: bool| Action::Chests {
+            session: session.to_string(),
+            objects,
+        };
+        let mut live = live_at(0);
+        let session = live.handover().unwrap().session;
+        live.set_chest_sends(true);
+        // A tracker that never said `upload.liveObjects`: objects start
+        // nothing, and a chest's send carries none.
+        live.note_object_changed();
+        live.note_object_seen();
+        assert_eq!(live.next_tick_ms(true, 1_000), None);
+        live.note_chest_opened();
+        assert_eq!(
+            live.tick(true, false, 1_000, || panic!("no export")),
+            send(&session, false)
+        );
+        live.chests_answered(ChestsAnswer::Stored, 1_100);
+        // Once it says so: a state changed in view goes at once.
+        live.set_object_sends(true);
+        live.note_object_changed();
+        assert_eq!(live.next_tick_ms(true, 1_200), Some(1_200));
+        assert_eq!(
+            live.tick(true, false, 1_200, || panic!("no export")),
+            send(&session, true)
+        );
+        live.chests_answered(ChestsAnswer::Stored, 1_300);
+        // An object only seen waits for the gap since the last send.
+        live.note_object_seen();
+        let due = 1_200 + OBJECTS_SEEN_GAP_MS;
+        assert_eq!(live.next_tick_ms(true, 2_000), Some(due));
+        assert_eq!(
+            live.tick(true, false, due - 1, || panic!("no export")),
+            Action::Nothing
+        );
+        assert_eq!(
+            live.tick(true, false, due, || panic!("no export")),
+            send(&session, true)
+        );
+        live.chests_answered(ChestsAnswer::Stored, due + 100);
+        assert_eq!(live.next_tick_ms(true, due + 100), None);
+        // A send that goes sooner for another reason carries it: the want
+        // is over.
+        live.note_object_seen();
+        live.note_chest_opened();
+        assert_eq!(
+            live.tick(true, false, due + 200, || panic!("no export")),
+            send(&session, true)
+        );
+        live.chests_answered(ChestsAnswer::Stored, due + 300);
+        assert_eq!(live.next_tick_ms(true, due + 300), None);
+        // A waiting object send never holds a batch that is due sooner.
+        live.note_object_seen();
+        let waits = live.next_tick_ms(true, due + 400).unwrap();
+        assert!(waits > due + 30_000);
+        live.note_change(BIG_BATCH);
+        assert_eq!(live.next_tick_ms(true, due + 400), Some(due + 400));
+        let answer = serde_json::json!({"upload": {"liveChests": true, "liveObjects": true}});
+        assert!(accepts_object_sends(&answer));
+        assert!(!accepts_object_sends(
+            &serde_json::json!({"upload": {"liveChests": true}})
+        ));
+    }
+
+    #[test]
     fn an_opened_chest_is_sent_at_once_where_the_tracker_takes_it() {
         let chests = |session: &str| Action::Chests {
             session: session.to_string(),
+            objects: false,
         };
         // A tracker that never said `upload.liveChests`: nothing goes.
         let mut live = live_at(0);

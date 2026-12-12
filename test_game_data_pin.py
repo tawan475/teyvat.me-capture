@@ -49,7 +49,7 @@ class SelectTest(unittest.TestCase):
             self.assertNotIn(pin.POINTS.format(9), files)
             self.assertNotIn(pin.POINTS.format(4), files)
 
-    def test_the_gadget_table_keeps_only_its_chest_rows_and_no_text(self):
+    def test_the_gadget_table_keeps_only_its_chest_and_object_rows_and_no_text(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             data_set(root)
@@ -57,6 +57,8 @@ class SelectTest(unittest.TestCase):
                 {"id": 70211001, "jsonName": "SceneObj_Chest_Default_Lv1", "nameTextMapHash": 222},
                 {"id": 70290100, "jsonName": "SceneObj_EssenceChest_Frozen_Lv4"},
                 {"id": 70211101, "jsonName": "SceneObj_Ticket_Chest_Default_Lv5"},
+                {"id": 70710006, "jsonName": "SceneObj_Gear_Other_Lamp_Post"},
+                {"id": 70330228, "jsonName": "SceneObj_Desert_HourGlass_02"},
                 {"id": 70360001, "jsonName": "SceneObj_SearchPoint"},
                 {"id": 70210101, "jsonName": "Gear_Chest_Default_Lv1"},
                 {"id": 70211099},
@@ -64,7 +66,7 @@ class SelectTest(unittest.TestCase):
             write_json(root, "ExcelBinOutput/GadgetExcelConfigData.json", rows)
             files = pin.select(root)
             kept = json.loads(files["ExcelBinOutput/GadgetExcelConfigData.json"])
-            self.assertEqual(kept, rows[:3])
+            self.assertEqual(kept, rows[:5])
             # Its numbers are not text hashes: 222 stays out of the text map.
             self.assertEqual(json.loads(files[pin.TEXT_MAP]), {"111": "Kept", "1": "Also kept: an id"})
 
