@@ -484,14 +484,16 @@ pub fn matches_entity_appear(bytes: &[u8]) -> Option<EntityAppear> {
 }
 
 /// One credited item of an item hint: `(item id, count)` from an entry of
-/// varints at fields 1 (id), 2 (count) and 4 (a guid) only.
+/// varints at fields 1 (id), 2 (count), 3 (the "new" flag, 1 on an item the
+/// account never held before: a furnishing blueprint from a Remarkable
+/// chest) and 4 (a guid) only.
 fn hint_item(bytes: &[u8]) -> Option<(u32, u32)> {
     let (mut id, mut count) = (None, None);
     for field in Fields::of(bytes) {
         match field.ok()? {
             (1, Field::Varint(v)) => id = Some(v),
             (2, Field::Varint(v)) => count = Some(v),
-            (4, Field::Varint(_)) => {}
+            (3, Field::Varint(0 | 1)) | (4, Field::Varint(_)) => {}
             _ => return None,
         }
     }
@@ -503,7 +505,7 @@ fn hint_item(bytes: &[u8]) -> Option<(u32, u32)> {
 ///
 /// The shape: exactly one varint (the reason) beside one or more entries
 /// (each item and its count; at most `MAX_HINT_ITEMS`) that hold only
-/// varints at fields 1, 2 and 4. Hints of every reason pass: the caller
+/// varints at fields 1, 2, 3 (a flag) and 4. Hints of every reason pass: the caller
 /// keeps the reason that means a chest was opened.
 pub fn matches_item_hint(bytes: &[u8]) -> Option<ItemHint> {
     let (mut reason, mut items) = (None, 0usize);
@@ -977,6 +979,19 @@ pub(crate) mod tests {
         field_varint(&mut entry, 4, (812_345_678 << 32) | 9);
         field_bytes(&mut message, 9, &entry);
         assert_eq!(matches_item_hint(&message).unwrap().items, [(15_401, 1)]);
+        // An item the account never held is flagged new at 3 (7.2, a
+        // Remarkable chest's blueprint): read like any other.
+        let mut first = hint(39, &[(202, 300)]);
+        let mut entry = Vec::new();
+        field_varint(&mut entry, 1, 390_803);
+        field_varint(&mut entry, 2, 1);
+        field_varint(&mut entry, 3, 1);
+        field_varint(&mut entry, 4, (812_345_678 << 32) | 10);
+        field_bytes(&mut first, 9, &entry);
+        assert_eq!(
+            matches_item_hint(&first).unwrap().items,
+            [(202, 300), (390_803, 1)]
+        );
         // Not it: no item, two varints, an entry with another field, a
         // count of 0 or past the cap, a fixed field, too many items.
         assert_eq!(matches_item_hint(&hint(39, &[])), None);
@@ -987,9 +1002,16 @@ pub(crate) mod tests {
         let mut entry = Vec::new();
         field_varint(&mut entry, 1, 202);
         field_varint(&mut entry, 2, 1);
-        field_varint(&mut entry, 3, 1);
+        field_varint(&mut entry, 5, 1);
         field_bytes(&mut other, 9, &entry);
         assert_eq!(matches_item_hint(&other), None);
+        let mut flag = hint(39, &[]);
+        let mut entry = Vec::new();
+        field_varint(&mut entry, 1, 202);
+        field_varint(&mut entry, 2, 1);
+        field_varint(&mut entry, 3, 2);
+        field_bytes(&mut flag, 9, &entry);
+        assert_eq!(matches_item_hint(&flag), None);
         assert_eq!(matches_item_hint(&hint(39, &[(202, 0)])), None);
         assert_eq!(matches_item_hint(&hint(39, &[(202, 1_000_001)])), None);
         let mut fixed = hint(39, &[(202, 1)]);

@@ -11,7 +11,10 @@ Each release's section is its GitHub release notes (`.github/workflows/release.y
   (`gi_objects`). It is a new switch, Puzzles and Seelie, in
   Settings › Sharing, on by default. It goes with tracker uploads only,
   never into a file you save or copy, and nothing is recorded in another
-  player's world. The tracker's map does not show it yet.
+  player's world. The tracker's map uses it to take a wrong Found mark off.
+- A chest's drops now include an item you got for the first time, such as
+  the furnishing blueprint of a Remarkable chest. The game marks such an
+  item as new, and Capture left it out.
 
 ## 1.18.10
 
