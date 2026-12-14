@@ -2,6 +2,15 @@
 
 Each release's section is its GitHub release notes (`.github/workflows/release.yaml`).
 
+## 1.18.12
+
+- Chests, puzzles and Seelie of another player's world are no longer
+  recorded as your own after a long session. Capture remembered only the
+  first 32 players the game asked about, so once you had visited or been
+  shown that many, a new co-op host was no longer noticed and what you saw
+  and opened in their world went to the tracker's map as yours. The same
+  slip let a host's Statues, map points and boss list replace your own.
+
 ## 1.18.11
 
 - Capture can tell the tracker which puzzles and Seelie you have and have
