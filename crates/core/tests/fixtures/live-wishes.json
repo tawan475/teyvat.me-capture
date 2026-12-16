@@ -1,0 +1,18 @@
+{
+  "request": {
+    "uid": "812345678",
+    "wishes": [
+      {
+        "time": 1797392365,
+        "gacha_type": 301,
+        "items": [14302, 15401, 14302, 12305, 10000089, 15301, 12305, 11301, 15302, 13303],
+        "radiance": true
+      },
+      { "time": 1797392401, "gacha_type": 302, "items": [11301] }
+    ]
+  },
+  "answers": {
+    "new": { "accountId": 1, "stored": 2, "known": 0, "rejected": 0 },
+    "again": { "accountId": 1, "stored": 0, "known": 2, "rejected": 0 }
+  }
+}

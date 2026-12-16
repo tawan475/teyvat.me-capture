@@ -385,7 +385,7 @@ class Tracker(private val context: Context, private val prefs: Prefs, private va
         val settings = prefs.value
         val uploadsOn = canUpload() && settings.trackerUpload
         val live = uploadsOn && settings.liveSync
-        NativeBridge.setWishSync(uploadsOn && settings.sendWishes)
+        NativeBridge.setWishSync(uploadsOn && settings.sendWishes, liveWishesApi == Links.trackerApi)
         NativeBridge.setSharing(SharePart.names(settings.sharingOff), routesByUid())
         noteWishes(summary.wish.sync)
         if (!uploadsOn) return
@@ -870,12 +870,17 @@ class Tracker(private val context: Context, private val prefs: Prefs, private va
     @Volatile
     private var objectSendsApi: String? = null
 
-    /** Read `upload.gzip`, `upload.finalBatch` and `upload.liveChests` from a verify-key, whoami or import answer; the newest answer decides. */
+    /** The tracker address that said it takes wishes as they are made (`upload.liveWishes`), this run. */
+    @Volatile
+    private var liveWishesApi: String? = null
+
+    /** Read the `upload` options (`gzip`, `finalBatch`, `liveChests`, `liveObjects`, `liveWishes`) from a verify-key, whoami or import answer; the newest answer decides. */
     private fun noteUploadOptions(answer: JSONObject) {
         gzipApi = if (acceptsGzip(answer)) Links.trackerApi else null
         finalBatchApi = if (acceptsFinalBatch(answer)) Links.trackerApi else null
         chestSendsApi = if (acceptsChestSends(answer)) Links.trackerApi else null
         objectSendsApi = if (acceptsObjectSends(answer)) Links.trackerApi else null
+        liveWishesApi = if (acceptsLiveWishes(answer)) Links.trackerApi else null
     }
 
     // -- the refresh token, encrypted -----------------------------------------------
@@ -973,6 +978,10 @@ internal fun acceptsChestSends(answer: JSONObject): Boolean =
 /** Whether a tracker answer says its chest route takes world objects too (the desktop's `accepts_object_sends`). */
 internal fun acceptsObjectSends(answer: JSONObject): Boolean =
     uploadOption(answer, "liveObjects", JSONObject::optJSONObject, JSONObject::opt)
+
+/** Whether a tracker answer says it takes wishes as they are made (the desktop's `accepts_live_wishes`). */
+internal fun acceptsLiveWishes(answer: JSONObject): Boolean =
+    uploadOption(answer, "liveWishes", JSONObject::optJSONObject, JSONObject::opt)
 
 /**
  * `upload.<option>` is `true` at the top of [answer] or in the old backend's `data` wrapper.

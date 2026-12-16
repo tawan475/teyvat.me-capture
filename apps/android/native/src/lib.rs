@@ -962,15 +962,19 @@ pub extern "system" fn Java_me_teyvat_app_NativeBridge_setSharing(
     });
 }
 
-/// `NativeBridge.setWishSync(on)`: whether a captured wish key is synced to
-/// the tracker (signed in, uploads on, wishes on).
+/// `NativeBridge.setWishSync(on, live)`: whether a captured wish key is synced
+/// to the tracker (signed in, uploads on, wishes on), and whether the tracker
+/// takes wishes as they are made.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_me_teyvat_app_NativeBridge_setWishSync(
     _env: JNIEnv,
     _class: JClass,
     on: jboolean,
+    live: jboolean,
 ) {
-    decoder::get().wishes.sync.set_enabled(on != 0);
+    let sync = &decoder::get().wishes.sync;
+    sync.set_enabled(on != 0);
+    sync.set_live(live != 0);
 }
 
 /// `NativeBridge.start(fd, pcapPath, resolvers)`: 0 on success, -1 on

@@ -64,7 +64,7 @@ fn lookup_const_value<T: FromStr>(
     res
 }
 
-const DATABASE_VERSION: u32 = 18;
+const DATABASE_VERSION: u32 = 19;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Database {
@@ -109,6 +109,10 @@ struct Database {
     /// kind ([`object_kind`]). Empty when the names could not be read.
     #[serde(default)]
     objects: BTreeMap<u32, u8>,
+    /// Character cards, as a wish's reply names a character: item id →
+    /// avatar id.
+    #[serde(default)]
+    character_cards: BTreeMap<u32, u32>,
 }
 
 impl Database {
@@ -135,6 +139,7 @@ impl Database {
             endgame: Endgame::default(),
             chests: BTreeMap::new(),
             objects: BTreeMap::new(),
+            character_cards: BTreeMap::new(),
         }
     }
 
@@ -232,12 +237,31 @@ const CHEST_CREDIT_REASONS: [(&str, u32); 1] = [("7.2", 39)];
 /// [`CHEST_CREDIT_REASONS`]' reason for a game version ("7.2.0" reads as
 /// "7.2"), or `None`.
 pub fn chest_credit_reason(game_version: &str) -> Option<u32> {
+    for_version(&CHEST_CREDIT_REASONS, game_version)
+}
+
+/// The field of the wish reply (`DoGachaRsp`) that says the wish was
+/// Capturing Radiance, per game version: a flag sent only when set. Read off
+/// the packet logs: 7.2 set it once in 88 replies, 7.3 once in 46, each time
+/// on the wish the game showed as Radiance. It is too rare, and too much
+/// like the reply's other flags, to be found by shape: a version not listed
+/// says nothing about Radiance (never "no") until it is read the same way.
+const RADIANCE_FIELDS: [(&str, u32); 2] = [("7.2", 462), ("7.3", 400)];
+
+/// [`RADIANCE_FIELDS`]' field for a game version ("7.3.0" reads as "7.3"),
+/// or `None`.
+pub fn radiance_field(game_version: &str) -> Option<u32> {
+    for_version(&RADIANCE_FIELDS, game_version)
+}
+
+/// `table`'s value for a game version, by its first two numbers.
+fn for_version(table: &[(&str, u32)], game_version: &str) -> Option<u32> {
     let mut parts = game_version.split('.');
     let (major, minor) = (parts.next()?, parts.next()?);
-    CHEST_CREDIT_REASONS
+    table
         .iter()
         .find(|(version, _)| *version == format!("{major}.{minor}"))
-        .map(|(_, reason)| *reason)
+        .map(|(_, value)| *value)
 }
 
 /// The affix groups of artifact substat rolls, one per rarity (1★ to 5★):
@@ -477,6 +501,12 @@ impl AnimeGameData {
         Ok(&self.db()?.objects)
     }
 
+    /// The character a card item stands for (a wish's reply names characters
+    /// by their cards): item id → avatar id.
+    pub fn character_cards(&self) -> Result<&BTreeMap<u32, u32>> {
+        Ok(&self.db()?.character_cards)
+    }
+
     pub fn has_data(&self) -> bool {
         self.db.is_some()
     }
@@ -547,7 +577,7 @@ impl AnimeGameData {
         db.weapon_map = Self::fetch_weapon_map(source, &latest_git_hash, &text_map).await?;
 
         tracing::info!("Downloading material map");
-        (db.material_map, db.spincrystals) =
+        (db.material_map, db.spincrystals, db.character_cards) =
             Self::fetch_material_map(source, &latest_git_hash, &text_map).await?;
 
         tracing::info!("Downloading character map");
@@ -950,7 +980,7 @@ impl AnimeGameData {
         source: &Source,
         git_ref: &str,
         text_map: &HashMap<u32, String>,
-    ) -> Result<(HashMap<u32, String>, BTreeMap<u32, u32>)> {
+    ) -> Result<(HashMap<u32, String>, BTreeMap<u32, u32>, BTreeMap<u32, u32>)> {
         let data: Vec<MaterialExcelConfigDataEntry> = source
             .get_json_file(git_ref, "ExcelBinOutput/MaterialExcelConfigData.json")
             .await?;
@@ -981,7 +1011,24 @@ impl AnimeGameData {
                 Some((music, entry.id))
             })
             .collect();
-        Ok((names, spincrystals))
+        // A character's card is used up into the character: its use names the
+        // avatar it gives.
+        let character_cards = data
+            .iter()
+            .filter(|entry| entry.material_type == "MATERIAL_AVATAR")
+            .filter_map(|entry| {
+                let avatar = entry
+                    .item_use
+                    .iter()
+                    .find(|item_use| item_use.use_op == "ITEM_USE_GAIN_AVATAR")?
+                    .use_param
+                    .first()?
+                    .parse()
+                    .ok()?;
+                Some((entry.id, avatar))
+            })
+            .collect();
+        Ok((names, spincrystals, character_cards))
     }
 
     /// Cooking recipes and the most proficiency each takes. A table that
@@ -1784,6 +1831,26 @@ mod tests {
         assert_eq!(chest_credit_reason("7.20.0"), None);
         assert_eq!(chest_credit_reason("7"), None);
         assert_eq!(chest_credit_reason(""), None);
+    }
+
+    #[test]
+    fn the_radiance_field_is_known_per_game_version() {
+        assert_eq!(radiance_field("7.2.0"), Some(462));
+        assert_eq!(radiance_field("7.3.0"), Some(400));
+        assert_eq!(radiance_field("7.4.0"), None);
+        assert_eq!(radiance_field("7.30.0"), None);
+    }
+
+    #[tokio::test]
+    async fn the_pinned_data_knows_the_character_cards() {
+        let pinned = Pinned::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../../game-data")).unwrap();
+        let mut data = AnimeGameData::new();
+        data.update_impl(&pinned).await.unwrap();
+        let cards = data.character_cards().unwrap();
+        assert_eq!(cards.get(&1002), Some(&10_000_002));
+        assert_eq!(cards.get(&4149), Some(&10_000_149));
+        assert_eq!(cards.get(&1102), None, "a Stella Fortuna");
+        assert!(cards.len() > 100, "{}", cards.len());
     }
 
     #[tokio::test]

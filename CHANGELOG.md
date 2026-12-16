@@ -2,6 +2,21 @@
 
 Each release's section is its GitHub release notes (`.github/workflows/release.yaml`).
 
+## 1.18.13
+
+- Wishes reach the tracker within seconds of being made, without opening
+  the wish history, when the tracker says it takes them. The game's
+  official history, which has a wish only after up to an hour, still
+  replaces them when it syncs. It follows the same switch as sending
+  wishes, on the PC and on Android.
+- Capture tells the tracker which wish was Capturing Radiance, on game
+  versions where it knows how the game says so (7.2 and 7.3). On any other
+  version it says nothing rather than guess.
+- A wish that gave a character was not noticed at all, so it never started
+  a sync. It is now.
+- After a wish the history is read once the game has added it, past the
+  hourly update, instead of 20 seconds later when it was not there yet.
+
 ## 1.18.12
 
 - Game data for Genshin 7.3: its new characters, weapons, artifact sets

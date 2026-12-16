@@ -21,6 +21,7 @@ use teyvatme_protocol::{CommandMatch, GachaAuthKey, GachaRecordLink, GachaWish};
 use tokio::sync::{mpsc, watch};
 
 use super::link::{LinkParts, WishKey};
+use super::live::{LiveWish, LiveWishes};
 
 /// A banner as the wish history API and the tracker number it (UIGF): 301
 /// is both character event banners (its records say 301 or 400).
@@ -187,6 +188,8 @@ pub struct WishHub {
     login_uid: Arc<std::sync::Mutex<Option<u32>>>,
     /// Counts logins; the sync stops a run in flight when it moves.
     login_tx: Arc<watch::Sender<u64>>,
+    /// The login's wishes the tracker has not had.
+    live: LiveWishes,
     notify: Notify,
 }
 
@@ -230,6 +233,7 @@ impl WishHub {
     }
 
     fn clear(&self) {
+        self.live.new_login();
         self.key_tx.send_replace(None);
         self.captured.lock().unwrap().banners.clear();
         // The client's version came with this login's token request, before
@@ -258,9 +262,10 @@ impl WishHub {
             Some(previous) if previous == uid => return,
             Some(_) => {
                 self.clear();
+                self.live.bind(uid);
                 return;
             }
-            None => {}
+            None => self.live.bind(uid),
         }
         let bound = self.key_tx.send_if_modified(|key| match key {
             Some(waiting) if waiting.uid().is_none() => {
@@ -291,6 +296,38 @@ impl WishHub {
             let _ = self.trigger_tx.send(Trigger::NewKey);
         }
         ready
+    }
+
+    /// The login's unsent live wishes, for the app's sender
+    /// ([`super::live::send`]).
+    pub fn live_wishes(&self) -> LiveWishes {
+        self.live.clone()
+    }
+
+    /// [`WishHub::forward`], with each wish also queued for the tracker as
+    /// `live` reads it (`PlayerData::live_wish`).
+    pub fn forward_live(
+        &self,
+        events: Vec<WishEvent>,
+        uid: Option<u32>,
+        live: impl Fn(&GachaWish) -> Option<LiveWish>,
+    ) {
+        let mut wishes = Vec::new();
+        for event in &events {
+            if let WishEvent::Wish(wish) = event {
+                match live(wish) {
+                    Some(wish) => wishes.push(wish),
+                    None => {
+                        tracing::info!("a wish could not be read whole; not sent live");
+                    }
+                }
+            }
+        }
+        // First: another UID in it is a new login, whose wishes these are.
+        self.forward(events, uid);
+        for wish in wishes {
+            self.live.push(wish);
+        }
     }
 
     /// Hand `events` on; `uid` is the account's, when captured (for the
@@ -418,6 +455,7 @@ impl WishHub {
             seen_tx: Arc::new(seen_tx),
             login_uid: Arc::default(),
             login_tx: Arc::new(login_tx),
+            live: LiveWishes::default(),
             notify,
         };
         (
@@ -651,6 +689,7 @@ mod tests {
             WishEvent::Wish(GachaWish {
                 gacha_type,
                 pulls: 10,
+                ..GachaWish::default()
             })
         };
         hub.forward(vec![wish(Some(400)), wish(Some(302)), wish(None)], None);
@@ -750,6 +789,7 @@ mod tests {
                 CommandMatch::Wish(GachaWish {
                     gacha_type: Some(301),
                     pulls: 1,
+                    ..GachaWish::default()
                 }),
             ),
             (4, CommandMatch::GachaInfo(vec![banner(301, "cccc")])),

@@ -25,6 +25,7 @@ use crate::good::{self, fake_uninitialized_4th_line};
 
 mod avatar_change;
 mod chests;
+pub(crate) use chests::dotted_version;
 pub use chests::{ChestNews, WORLD_SETTLE_SECS};
 mod objects;
 pub use objects::MAX_OBJECTS;

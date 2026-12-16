@@ -25,7 +25,8 @@
 //! * when a tracker credential is set and uploads are on, syncs the history
 //!   to the tracker: only what the tracker does not have yet, paging no
 //!   further than needed (see [`run`]). A new key syncs every banner; a wish
-//!   made in game (`DoGachaRsp`) syncs that banner shortly after. Nothing
+//!   made in game (`DoGachaRsp`) syncs that banner once the history should
+//!   have it, and is itself sent within seconds ([`live`]). Nothing
 //!   polls.
 //!
 //! The key is a password while it lasts (about a day): it lives in memory
@@ -35,6 +36,7 @@
 //! the UI reads a [`WishView`].
 
 mod gacha_log;
+mod live;
 mod run;
 #[cfg(test)]
 mod run_tests;
@@ -251,7 +253,11 @@ pub(crate) struct WishChannels {
     pub(crate) hub: WishHub,
     pub(crate) view: WishView,
     pub(crate) sync: WishSync,
+    /// Sends each wish as it is made.
+    pub(crate) live: BoxFuture,
 }
+
+pub(crate) type BoxFuture = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// Build the hub, the view and the sync task (not yet running).
 pub(crate) fn channels(
@@ -265,6 +271,10 @@ pub(crate) fn channels(
     let notify: Notify = Arc::new(move || repaint.request_repaint());
     let (hub, receivers) = WishHub::new(notify);
     let save = HistorySave::new(receivers.login_rx.clone());
+    let live = Box::pin(teyvatme_core::wish::live::send(
+        hub.live_wishes(),
+        live::Sender::new(saved_state_rx.clone(), auth.clone()),
+    ));
     let sync = WishSync::new(
         receivers.trigger_rx,
         receivers.login_rx,
@@ -285,6 +295,7 @@ pub(crate) fn channels(
             save,
         },
         sync,
+        live,
     }
 }
 

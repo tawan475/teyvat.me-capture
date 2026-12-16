@@ -131,8 +131,12 @@ impl Wishes {
                 ..
             },
         ) = WishHub::new(Arc::new(|| {}));
-        let sync =
-            crate::wish_sync::WishSync::start(trigger_rx, login_rx.clone(), hub.key_sender());
+        let sync = crate::wish_sync::WishSync::start(
+            trigger_rx,
+            login_rx.clone(),
+            hub.key_sender(),
+            hub.live_wishes(),
+        );
         Self {
             sync,
             hub,

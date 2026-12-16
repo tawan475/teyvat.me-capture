@@ -1442,6 +1442,7 @@ fn start_async_runtime(
         hub: wish_hub,
         view: wish_view,
         sync: wish_sync,
+        live: wish_live,
     } = crate::wish_history::channels(
         saved_state_rx.clone(),
         toast_tx.clone(),
@@ -1492,6 +1493,7 @@ fn start_async_runtime(
 
                 // Wish history from the keys; ends with the monitor.
                 tokio::spawn(wish_sync.run());
+                tokio::spawn(wish_live);
 
                 tracing::info!("Starting monitor");
                 let monitor = match Monitor::new(

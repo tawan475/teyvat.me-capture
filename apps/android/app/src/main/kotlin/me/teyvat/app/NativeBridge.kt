@@ -78,9 +78,10 @@ object NativeBridge {
 
     /**
      * Whether a captured wish key is synced to the tracker (signed in, uploads
-     * and wishes on). The sync's requests come back through [WishTrackerBridge].
+     * and wishes on), and whether the tracker takes wishes as they are made
+     * ([live]). The requests come back through [WishTrackerBridge].
      */
-    external fun setWishSync(on: Boolean)
+    external fun setWishSync(on: Boolean, live: Boolean)
 
     /**
      * The parts tracker uploads leave out ([off]: their `gi_off` names,

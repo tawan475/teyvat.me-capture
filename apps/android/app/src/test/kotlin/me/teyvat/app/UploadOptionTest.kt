@@ -25,6 +25,8 @@ class UploadOptionTest {
         // Chest sends are their own word.
         assertFalse(says(top, "liveChests"))
         assertTrue(says(mapOf("upload" to mapOf("liveChests" to true)), "liveChests"))
+        assertFalse(says(top, "liveWishes"))
+        assertTrue(says(mapOf("upload" to mapOf("liveWishes" to true)), "liveWishes"))
         // The old backend's wrapper.
         assertTrue(says(mapOf("status" to 200, "data" to mapOf("upload" to mapOf("finalBatch" to true))), "finalBatch"))
         // Absent, false, not a Boolean, not an object.

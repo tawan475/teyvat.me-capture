@@ -54,29 +54,69 @@ impl Tracker {
     /// success, else what to tell the user. `build` may run twice (a
     /// signed-in retry after a refresh).
     async fn send(&self, build: impl Fn() -> reqwest::RequestBuilder) -> Result<String, String> {
-        let response =
-            match &self.credential {
-                TrackerCredential::ImportKey(key) => build()
+        let (status, body) = self.answer(build).await.map_err(|error| match error {
+            Unanswered::NotReached(e) => trf("could not reach the tracker: {0}", &[&e]),
+            Unanswered::SignedOut => describe_failure(401, "session_revoked", ""),
+            Unanswered::SignIn(e) => trf("tracker: {0}", &[&e]),
+        })?;
+        if (200..=299).contains(&status) {
+            return Ok(body);
+        }
+        Err(failure(status, &body))
+    }
+
+    /// Send the request `build` makes with the credential: the status and
+    /// the body, whatever they say.
+    async fn answer(
+        &self,
+        build: impl Fn() -> reqwest::RequestBuilder,
+    ) -> Result<(u16, String), Unanswered> {
+        let response = match &self.credential {
+            TrackerCredential::ImportKey(key) => {
+                build()
                     .header("x-import-key", key)
                     .send()
                     .await
-                    .map_err(|e| trf("could not reach the tracker: {0}", &[&e.without_url()]))?,
-                TrackerCredential::SignedIn { auth, base } => auth
+                    .map_err(|e| Unanswered::NotReached(e.without_url()))?
+            }
+            TrackerCredential::SignedIn { auth, base } => {
+                let sent = auth
                     .send_signed_in(&self.http, base, |token| build().bearer_auth(token))
-                    .await
-                    .map_err(|error| match error {
-                        AuthError::SignedOut => describe_failure(401, "session_revoked", ""),
-                        AuthError::Http { status, body } => failure(status.as_u16(), &body),
-                        other => trf("tracker: {0}", &[&other]),
-                    })?,
-            };
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        if status.is_success() {
-            return Ok(body);
-        }
-        Err(failure(status.as_u16(), &body))
+                    .await;
+                match sent {
+                    Ok(response) => response,
+                    Err(AuthError::SignedOut) => return Err(Unanswered::SignedOut),
+                    Err(AuthError::Http { status, body }) => return Ok((status.as_u16(), body)),
+                    Err(other) => return Err(Unanswered::SignIn(other)),
+                }
+            }
+        };
+        let status = response.status().as_u16();
+        Ok((status, response.text().await.unwrap_or_default()))
     }
+
+    /// `POST /wishes/live`, for [`teyvatme_core::wish::live`]: the status
+    /// and the body, or a status of 0 when nothing answered.
+    pub(crate) async fn live(&self, body: String) -> (i32, String) {
+        let url = self.url("live");
+        let build = || {
+            self.http
+                .post(&url)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.clone())
+        };
+        match self.answer(build).await {
+            Ok((status, body)) => (status.into(), body),
+            Err(_) => (0, String::new()),
+        }
+    }
+}
+
+/// Why a request got no answer.
+enum Unanswered {
+    NotReached(reqwest::Error),
+    SignedOut,
+    SignIn(AuthError),
 }
 
 impl WishTracker for Tracker {

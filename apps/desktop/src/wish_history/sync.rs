@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use teyvatme_core::wish::sync::{PAGES_PER_RUN, Partial, Run, Schedule};
+use teyvatme_core::wish::sync::{PAGES_PER_RUN, Partial, Run, Schedule, until_history};
 use tokio::sync::{mpsc, watch};
 
 use super::gacha_log::{LogClient, Pacing, ReqwestGet, TokioSleeper, WishKey};
@@ -203,6 +203,13 @@ impl WishSync {
             self.clear();
             return;
         }
+        if let Trigger::Wish(banner) = trigger {
+            // With or without a key: one may come before the read is due.
+            self.schedule.on_wish(now, banner, until_history());
+            if self.fresh_key(now).is_none() {
+                return;
+            }
+        }
         // Only a key of this login whose UID is known syncs (the hub sends
         // `NewKey` again once the UID binds a waiting key).
         if self.fresh_key(now).is_none_or(|key| key.uid().is_none()) {
@@ -221,8 +228,7 @@ impl WishSync {
         }
         match trigger {
             Trigger::NewKey => self.schedule.on_new_key(now),
-            Trigger::Wish(banner) => self.schedule.on_wish(now, banner),
-            Trigger::Cleared => unreachable!("handled above"),
+            Trigger::Wish(_) | Trigger::Cleared => unreachable!("handled above"),
         }
     }
 
@@ -323,7 +329,9 @@ impl WishSync {
             error = report.error.as_ref().map(describe),
             "wish sync finished"
         );
-        self.finish(&key, report, Instant::now());
+        let now = Instant::now();
+        self.schedule.on_read(now, &banners, report.sent > 0);
+        self.finish(&key, report, now);
     }
 
     /// Forget `key`, unless a newer key arrived during the run.
@@ -659,6 +667,45 @@ mod tests {
             log_requests <= 1,
             "stopped after the page in flight: {log_requests}"
         );
+        task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wish_is_sent_as_it_is_made_once_the_tracker_says_it_takes_them() {
+        use teyvatme_core::wish::live::LiveWish;
+
+        let server = TestServer::start(|request| match request.path.as_str() {
+            "/api/wishes/live" => {
+                Reply::json(200, r#"{"accountId":1,"stored":1,"known":0,"rejected":0}"#)
+            }
+            _ => Reply::json(404, r#"{"error":{"code":"not_found"}}"#),
+        });
+        let Setup {
+            channels,
+            state_tx: _state_tx,
+        } = setup(&server);
+        let wish = || {
+            WishEvent::Wish(teyvatme_protocol::GachaWish {
+                gacha_type: Some(302),
+                pulls: 1,
+                ..Default::default()
+            })
+        };
+        let live = |_: &teyvatme_protocol::GachaWish| Some(LiveWish::example());
+        // No key was ever captured: a live wish needs none.
+        crate::monitor::note_upload_options(&server.base, r#"{"upload":{"liveWishes":true}}"#);
+        channels
+            .hub
+            .forward_live(vec![wish()], Some(LOGIN_UID), live);
+        let task = tokio::spawn(channels.live);
+        until(|| !server.requests().is_empty()).await;
+        let request = &server.requests()[0];
+        assert_eq!(request.path, "/api/wishes/live");
+        let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(body["uid"], "811111111");
+        assert_eq!(body["wishes"].as_array().unwrap().len(), 1);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(server.requests().len(), 1, "sent once");
         task.abort();
     }
 
