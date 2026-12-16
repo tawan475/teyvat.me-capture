@@ -4,6 +4,8 @@ Each release's section is its GitHub release notes (`.github/workflows/release.y
 
 ## 1.18.12
 
+- Game data for Genshin 7.3: its new characters, weapons, artifact sets
+  and materials are named in exports.
 - Chests, puzzles and Seelie of another player's world are no longer
   recorded as your own after a long session. Capture remembered only the
   first 32 players the game asked about, so once you had visited or been
