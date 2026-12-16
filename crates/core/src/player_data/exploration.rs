@@ -68,20 +68,35 @@ pub(super) struct ExplorationState {
 
 /// A command id is believed to ask about a world's scenes once it asked
 /// about this many of the game data's scenes for one owner (the client asks
-/// about seven at every scene enter; at login, the player's own world).
+/// about every scene the world's owner has unlocked at every scene enter:
+/// seven in a finished account's world, at login the player's own).
 const SCENE_REQUEST_SCENES: usize = 3;
 
-/// The most (command id, owner) pairs watched: other requests of the shape
-/// are a handful.
+/// The most (command id, owner) pairs watched at once. Every co-op host
+/// visited is a new pair and other requests share the shape (hundreds of
+/// players in a long session), so past this many the pair asked about
+/// longest ago is forgotten: a full table must never keep a new world's
+/// owner from being learned. The seven requests of one scene enter come
+/// together, far inside this many pairs.
 const MAX_WATCHED_REQUESTS: usize = 32;
 
 /// What the client's scene requests said.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct WorldWatch {
-    /// (command id, owner) → the game data's scenes asked about. Not handed
-    /// over (tuple keys; the next scene requests fill it again).
+    /// (command id, owner) → when it last asked ([`Self::asked`]) and the
+    /// game data's scenes asked about. Not handed over (tuple keys; the next
+    /// scene requests fill it again).
     #[serde(skip)]
-    requests: BTreeMap<(u16, u32), BTreeSet<u32>>,
+    requests: BTreeMap<(u16, u32), (u64, BTreeSet<u32>)>,
+    /// How many requests were noted: the clock of `requests`.
+    #[serde(skip)]
+    asked: u64,
+    /// The command ids believed to be scene requests. One that proved
+    /// itself (the player's own world at login asks about seven scenes)
+    /// names the owner with every later request: a host who has unlocked
+    /// few scenes is asked about fewer than [`SCENE_REQUEST_SCENES`].
+    #[serde(default)]
+    commands: BTreeSet<u16>,
     /// The owner the latest believed request named.
     owner: Option<u32>,
 }
@@ -367,13 +382,24 @@ impl PlayerData {
         let own = self.account_uid().map(|uid| uid == request.owner);
         let world = &mut self.exploration.world;
         let key = (command_id, request.owner);
-        if world.requests.len() < MAX_WATCHED_REQUESTS || world.requests.contains_key(&key) {
-            world.requests.entry(key).or_default().insert(request.scene);
+        world.asked += 1;
+        if world.requests.len() >= MAX_WATCHED_REQUESTS && !world.requests.contains_key(&key) {
+            let oldest = world
+                .requests
+                .iter()
+                .min_by_key(|(_, (asked, _))| *asked)
+                .map(|(key, _)| *key);
+            if let Some(oldest) = oldest {
+                world.requests.remove(&oldest);
+            }
         }
-        let believed = world
-            .requests
-            .get(&key)
-            .is_some_and(|scenes| scenes.len() >= SCENE_REQUEST_SCENES);
+        let entry = world.requests.entry(key).or_default();
+        entry.0 = world.asked;
+        entry.1.insert(request.scene);
+        if entry.1.len() >= SCENE_REQUEST_SCENES {
+            world.commands.insert(command_id);
+        }
+        let believed = world.commands.contains(&command_id);
         if believed && world.owner != Some(request.owner) {
             tracing::info!(?own, "the player's world changed");
             world.owner = Some(request.owner);

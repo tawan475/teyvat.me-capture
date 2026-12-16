@@ -6009,6 +6009,55 @@ mod tests {
     }
 
     #[test]
+    fn a_long_session_still_learns_a_new_host() {
+        use teyvatme_protocol::SceneRequest;
+        let mut data = PlayerData::new(
+            TestGameData {
+                exploration: r#""cities": [1], "reputation_cities": [1], "offerings": [1],
+                    "areas": [1], "scene_points": {"3": [7], "5": [1], "6": [2]}"#,
+                ..Default::default()
+            }
+            .build(),
+        );
+        let mut item = Item::new();
+        item.guid = (812_345_678_u64 << 32) | 5;
+        item.item_id = 104_001;
+        item.mut_material().count = 1;
+        data.process_items(&[item]);
+        let ask = |data: &mut PlayerData, owner: u32| {
+            for scene in [3, 5, 6] {
+                data.note_scene_request(1649, SceneRequest { owner, scene });
+            }
+        };
+        ask(&mut data, 812_345_678);
+        assert!(data.world_known() && !data.in_another_world());
+        // Many other players named by requests of the same shape (a co-op
+        // list), and many hosts visited: far more pairs than are watched.
+        for other in 0..200_u32 {
+            let scene = 3;
+            let owner = 700_000_000 + other;
+            data.note_scene_request(5753, SceneRequest { owner, scene });
+        }
+        assert!(!data.in_another_world());
+        for host in 0..100_u32 {
+            ask(&mut data, 600_000_000 + host);
+            assert!(data.in_another_world(), "host {host}");
+            ask(&mut data, 812_345_678);
+            assert!(!data.in_another_world(), "home after host {host}");
+        }
+        // A host who has unlocked one scene is asked about that one alone.
+        let scene = 3;
+        let owner = 500_000_001;
+        data.note_scene_request(1649, SceneRequest { owner, scene });
+        assert!(data.in_another_world());
+        // A request of another command that never proved itself names
+        // nobody's world.
+        ask(&mut data, 812_345_678);
+        data.note_scene_request(5753, SceneRequest { owner, scene });
+        assert!(!data.in_another_world());
+    }
+
+    #[test]
     fn a_hosts_boss_list_is_not_kept() {
         use teyvatme_protocol::{BossList, SceneRequest};
         let mut data = PlayerData::new(
