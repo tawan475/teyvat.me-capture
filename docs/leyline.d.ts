@@ -843,7 +843,7 @@ export interface WishCursor {
 }
 
 /**
- * [unreleased] POST <api>/wishes/live: wishes as the game's reply told them, seconds after they
+ * [1.18.13] POST <api>/wishes/live: wishes as the game's reply told them, seconds after they
  * were made. Sent only to a tracker whose answers say `upload.liveWishes: true`. The official
  * history (WishImport) replaces them. At most 200 a request, oldest first; sending one again is
  * harmless.
