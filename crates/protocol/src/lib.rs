@@ -2673,7 +2673,8 @@ pub fn matches_authkey_packet(game_command: &GameCommand) -> Option<GachaAuthKey
 /// is recognised by shape (see [`matches_do_gacha_rsp`]), and the first match
 /// logs the command id.
 pub fn matches_gacha_packet(game_command: &GameCommand) -> Option<GachaWish> {
-    let wish = matches_do_gacha_rsp(&game_command.proto_data)?;
+    let mut wish = matches_do_gacha_rsp(&game_command.proto_data)?;
+    wish.sent_ms = header_sent_ms(&game_command.proto_header);
 
     if first_time(&GACHA_RSP_LOGGED) {
         info!(

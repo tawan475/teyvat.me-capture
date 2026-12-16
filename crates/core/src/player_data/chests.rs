@@ -452,6 +452,15 @@ impl PlayerData {
         }
     }
 
+    /// A wish as the tracker's live route takes it, or `None` when part of it
+    /// is not known ([`LiveWish::read`](crate::wish::live::LiveWish::read)).
+    pub fn live_wish(
+        &self,
+        wish: &teyvatme_protocol::GachaWish,
+    ) -> Option<crate::wish::live::LiveWish> {
+        crate::wish::live::LiveWish::read(wish, &self.game_data, self.client_version.as_deref())
+    }
+
     /// The item hint reason that means "opened a chest" for the running
     /// client's major.minor ([`teyvatme_game_data::chest_credit_reason`]),
     /// or `None` while the client's version is unknown or has no pinned
@@ -804,7 +813,12 @@ impl PlayerData {
 /// The chest credit reason for a client version string ("OSRELWin7.2.0_R…":
 /// the dotted version after the release letters), or `None`.
 fn client_credit_reason(version: Option<&str>) -> Option<u32> {
-    let release = version?.split('_').next()?;
-    let dotted = release.trim_start_matches(|c: char| c.is_ascii_alphabetic());
-    teyvatme_game_data::chest_credit_reason(dotted)
+    teyvatme_game_data::chest_credit_reason(dotted_version(version?)?)
+}
+
+/// The dotted version in a client version string ("OSRELWin7.2.0_R…" is
+/// "7.2.0").
+pub(crate) fn dotted_version(client: &str) -> Option<&str> {
+    let release = client.split('_').next()?;
+    Some(release.trim_start_matches(|c: char| c.is_ascii_alphabetic()))
 }

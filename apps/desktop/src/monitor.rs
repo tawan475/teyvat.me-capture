@@ -1315,7 +1315,7 @@ impl Monitor {
         }
         if let Some(hub) = &self.wish_hub {
             let uid = self.player_data.gi_player().and_then(|player| player.uid);
-            hub.forward(events, uid);
+            hub.forward_live(events, uid, |wish| self.player_data.live_wish(wish));
         }
     }
 
@@ -3575,6 +3575,10 @@ static CHEST_SENDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// (`upload.liveObjects`).
 static OBJECT_SENDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// The trackers (by origin) that take wishes as they are made
+/// (`upload.liveWishes`).
+static LIVE_WISHES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 fn tracker_origin(url: &str) -> Option<String> {
     let url = reqwest::Url::parse(url.trim()).ok()?;
     Some(url.origin().ascii_serialization())
@@ -3594,6 +3598,7 @@ pub(crate) fn note_upload_options(url: &str, body: &str) {
         (&FINAL_BATCHES, crate::live::accepts_final_batch(&answer)),
         (&CHEST_SENDS, crate::live::accepts_chest_sends(&answer)),
         (&OBJECT_SENDS, crate::live::accepts_object_sends(&answer)),
+        (&LIVE_WISHES, crate::live::accepts_live_wishes(&answer)),
     ] {
         let Ok(mut held) = held.lock() else {
             continue;
@@ -3632,6 +3637,15 @@ pub(crate) fn object_sends(url: &str) -> bool {
         return false;
     };
     OBJECT_SENDS.lock().is_ok_and(|held| held.contains(&origin))
+}
+
+/// Whether the tracker at `url` takes wishes as they are made
+/// ([`teyvatme_core::wish::live`]).
+pub(crate) fn live_wishes(url: &str) -> bool {
+    let Some(origin) = tracker_origin(url) else {
+        return false;
+    };
+    LIVE_WISHES.lock().is_ok_and(|held| held.contains(&origin))
 }
 
 /// Whether a stored batch of `changes` changes is worth the routine toast:

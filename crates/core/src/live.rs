@@ -440,6 +440,13 @@ pub fn accepts_object_sends(answer: &serde_json::Value) -> bool {
     upload_option(answer, "liveObjects")
 }
 
+/// Whether a tracker answer says it takes wishes as they are made
+/// (`POST /wishes/live`): `upload.liveWishes`, read like [`accepts_gzip`]. A
+/// tracker that does not say so gets them only from the official history.
+pub fn accepts_live_wishes(answer: &serde_json::Value) -> bool {
+    upload_option(answer, "liveWishes")
+}
+
 /// `upload.<option>` is `true` in `answer` or its `data` wrapper.
 fn upload_option(answer: &serde_json::Value, option: &str) -> bool {
     [Some(answer), answer.get("data")]

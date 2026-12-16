@@ -32,13 +32,15 @@ On the developer page: [what a file holds](https://teyvat.me/developers#file) an
 | `gi_off` (the parts you chose not to share, see below) | no | yes |
 | `gi_chests` (the chests seen and opened, with where they are and what they gave; on unless switched off) | no | yes |
 
-A tracker also gets two more payloads, typed in the same file:
+A tracker also gets three more payloads, typed in the same file:
 
 - **Live sync**: the [Leyline delta](https://teyvat.me/developers#live) (`LeylineDelta`), the
   changes since the newest snapshot, sent in small steps while you play.
   Each also carries the account's totals after it (`sum`).
 - **Wish history** (`WishImport`): new wish records, after you open
   Wish → History in game.
+- **Live wishes** (`LiveWishes`): each wish seconds after it was made, until
+  the wish history has it.
 
 ## Keys of its own
 

@@ -38,8 +38,9 @@ url = "2.5.4"
 # Updates are checked against a minisign signature before they install
 # (verify.rs). Verification only: no signing code, no dependencies.
 minisign-verify = "0.2"
-# The decode layer's event channel (decode.rs); the runtime is the caller's.
-tokio = { version = "1.47.1", default-features = false, features = ["sync"] }
+# The decode layer's event channel (decode.rs) and the live wishes' send loop
+# (wish::live); the runtime is the caller's.
+tokio = { version = "1.47.1", default-features = false, features = ["sync", "macros"] }
 
 [dev-dependencies]
 tempfile = "3.21.0"

@@ -3,7 +3,10 @@
 
 //! Wish history sync to the tracker, as on the desktop
 //! (`teyvatme_core::wish::sync`): a new key syncs every banner, a wish its
-//! banner a little later, and only what the tracker does not have is sent.
+//! banner once the history should have it, and only what the tracker does not
+//! have is sent. Each wish itself goes within seconds
+//! (`teyvatme_core::wish::live`), on a thread of its own: a tracker call
+//! blocks.
 //!
 //! The tracker calls go through the app's sign-in (`Tracker.kt`, which holds
 //! and refreshes the tokens): [`JavaTracker`] calls
@@ -11,6 +14,7 @@
 //! a sync may run ([`set_enabled`]): signed in, uploads on, wishes on.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,9 +26,10 @@ use teyvatme_core::wish::Banner;
 use teyvatme_core::wish::api::{ApiRecord, LogClient, Pacing};
 use teyvatme_core::wish::hub::Trigger;
 use teyvatme_core::wish::link::WishKey;
+use teyvatme_core::wish::live::{LiveSender, LiveWishes};
 use teyvatme_core::wish::sync::{
     Cursor, Imported, PAGES_PER_RUN, Partial, Run, RunError, RunReport, Schedule, WishTracker,
-    error_code, import_bodies, parse_cursor, parse_import,
+    error_code, import_bodies, parse_cursor, parse_import, until_history,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -71,6 +76,8 @@ pub struct LastSync {
 /// The sync's handle: whether the app allows it, and what it shows.
 pub struct WishSync {
     enabled_tx: watch::Sender<bool>,
+    /// The tracker takes wishes as they are made (`upload.liveWishes`).
+    live: Arc<AtomicBool>,
     status: Arc<Mutex<SyncSummary>>,
 }
 
@@ -80,6 +87,7 @@ impl WishSync {
         trigger_rx: mpsc::UnboundedReceiver<Trigger>,
         login_rx: watch::Receiver<u64>,
         key_tx: Arc<watch::Sender<Option<WishKey>>>,
+        live_wishes: LiveWishes,
     ) -> Self {
         let (enabled_tx, enabled_rx) = watch::channel(false);
         let status = Arc::new(Mutex::new(SyncSummary {
@@ -95,21 +103,26 @@ impl WishSync {
             schedule: Schedule::default(),
             partials: BTreeMap::new(),
         };
-        let spawned = thread::Builder::new()
-            .name("teyvatme-wish-sync".into())
-            .spawn(move || {
-                match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(runtime) => runtime.block_on(task.run()),
-                    Err(e) => log::error!("wish sync: could not start: {e}"),
-                }
-            });
-        if let Err(e) = spawned {
-            log::error!("wish sync: could not start: {e}");
+        let live = Arc::new(AtomicBool::new(false));
+        let sender = AppSender {
+            enabled_rx: enabled_tx.subscribe(),
+            live: Arc::clone(&live),
+        };
+        run_on_thread("teyvatme-wish-sync", task.run());
+        run_on_thread(
+            "teyvatme-wish-live",
+            teyvatme_core::wish::live::send(live_wishes, sender),
+        );
+        Self {
+            enabled_tx,
+            live,
+            status,
         }
-        Self { enabled_tx, status }
+    }
+
+    /// Whether the tracker takes wishes as they are made.
+    pub fn set_live(&self, on: bool) {
+        self.live.store(on, Ordering::Relaxed);
     }
 
     /// Whether a captured key is synced (signed in, uploads and wishes on).
@@ -123,6 +136,42 @@ impl WishSync {
 
     pub fn summary(&self) -> SyncSummary {
         self.status.lock().unwrap().clone()
+    }
+}
+
+/// Run `task` on a thread of its own, named `name`.
+fn run_on_thread(name: &'static str, task: impl Future<Output = ()> + Send + 'static) {
+    let spawned = thread::Builder::new().name(name.into()).spawn(move || {
+        match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime.block_on(task),
+            Err(e) => log::error!("{name}: could not start: {e}"),
+        }
+    });
+    if let Err(e) = spawned {
+        log::error!("{name}: could not start: {e}");
+    }
+}
+
+/// Live wishes through the app's sign-in.
+struct AppSender {
+    enabled_rx: watch::Receiver<bool>,
+    live: Arc<AtomicBool>,
+}
+
+impl LiveSender for AppSender {
+    fn allowed(&self) -> bool {
+        *self.enabled_rx.borrow() && self.live.load(Ordering::Relaxed)
+    }
+
+    async fn post(&self, body: String) -> (i32, String) {
+        answer("POST", "/wishes/live", &body).unwrap_or_else(|why| (0, why))
+    }
+
+    async fn sleep_until(&self, at: Instant) {
+        tokio::time::sleep_until(at.into()).await;
     }
 }
 
@@ -186,6 +235,13 @@ impl Task {
             self.clear();
             return;
         }
+        if let Trigger::Wish(banner) = trigger {
+            // With or without a key: one may come before the read is due.
+            self.schedule.on_wish(now, banner, until_history());
+            if self.fresh_key(now).is_none() {
+                return;
+            }
+        }
         // Only a key of this login whose UID is known syncs (the hub sends
         // `NewKey` again once the UID binds a waiting key).
         if self.fresh_key(now).is_none_or(|key| key.uid().is_none()) {
@@ -204,8 +260,7 @@ impl Task {
         }
         match trigger {
             Trigger::NewKey => self.schedule.on_new_key(now),
-            Trigger::Wish(banner) => self.schedule.on_wish(now, banner),
-            Trigger::Cleared => unreachable!("handled above"),
+            Trigger::Wish(_) | Trigger::Cleared => unreachable!("handled above"),
         }
     }
 
@@ -293,7 +348,9 @@ impl Task {
                 .map(|e| format!(", error: {e}"))
                 .unwrap_or_default(),
         );
-        self.finish(&key, report, Instant::now());
+        let now = Instant::now();
+        self.schedule.on_read(now, &banners, report.sent > 0);
+        self.finish(&key, report, now);
     }
 
     /// Forget `key`, unless a newer key arrived during the run.
@@ -381,6 +438,25 @@ impl WishTracker for JavaTracker {
 /// One tracker request through `WishTrackerBridge.call`: the body of a
 /// success, else what went wrong. Blocks (the sync thread's own runtime).
 fn call(method: &str, path: &str, body: &str) -> Result<String, String> {
+    let (status, body) = answer(method, path, body)?;
+    match status {
+        200..=299 => Ok(body),
+        -1 => Err("tracker: signed out; sign in again".to_owned()),
+        0 => Err(format!("could not reach the tracker: {body}")),
+        status => {
+            let (code, message) = error_code(&body);
+            Err(match (code.is_empty(), message.is_empty()) {
+                (true, _) => format!("tracker: HTTP {status}"),
+                (false, true) => format!("tracker: HTTP {status} {code}"),
+                (false, false) => format!("tracker: HTTP {status} {code} ({message})"),
+            })
+        }
+    }
+}
+
+/// [`call`]'s status and body, whatever they say: 0 = unreachable (the body
+/// says why), -1 = signed out.
+fn answer(method: &str, path: &str, body: &str) -> Result<(i32, String), String> {
     let (vm, class) = BRIDGE
         .get()
         .ok_or_else(|| "the app's tracker is not ready".to_owned())?;
@@ -415,19 +491,7 @@ fn call(method: &str, path: &str, body: &str) -> Result<String, String> {
             return Err(format!("could not reach the app: {e}"));
         }
     };
-    // "<status>\n<body>": 0 = unreachable (the body says why), -1 = signed out.
+    // "<status>\n<body>".
     let (status, body) = answer.split_once('\n').unwrap_or((&answer, ""));
-    match status.parse::<i32>().unwrap_or(0) {
-        200..=299 => Ok(body.to_owned()),
-        -1 => Err("tracker: signed out; sign in again".to_owned()),
-        0 => Err(format!("could not reach the tracker: {body}")),
-        status => {
-            let (code, message) = error_code(body);
-            Err(match (code.is_empty(), message.is_empty()) {
-                (true, _) => format!("tracker: HTTP {status}"),
-                (false, true) => format!("tracker: HTTP {status} {code}"),
-                (false, false) => format!("tracker: HTTP {status} {code} ({message})"),
-            })
-        }
-    }
+    Ok((status.parse().unwrap_or(0), body.to_owned()))
 }

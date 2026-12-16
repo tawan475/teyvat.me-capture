@@ -13,7 +13,7 @@ mod schedule;
 mod tracker;
 
 pub use run::{PAGES_PER_RUN, Partial, Run, RunError, RunReport};
-pub use schedule::{CONTINUE_DELAY, MIN_RESYNC, Schedule, WISH_DELAY};
+pub use schedule::{CONTINUE_DELAY, MIN_RESYNC, Schedule, until_history};
 pub use tracker::{
     Cursor, CursorError, ImportBody, ImportRecord, Imported, Known, MAX_RECORDS_PER_IMPORT,
     RECORD_LANG, WishTracker, error_code, import_bodies, is_record_time, parse_cursor,

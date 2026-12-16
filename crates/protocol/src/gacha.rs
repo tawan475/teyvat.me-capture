@@ -64,8 +64,15 @@ pub const GACHA_TYPES: [u32; 6] = [100, 200, 301, 302, 400, 500];
 /// (Standard and Beginners').
 pub const WISH_CURRENCY_IDS: [u64; 2] = [223, 224];
 
-/// Character ids as a pull carries them (`10000002` Kamisato Ayaka ...).
+/// Avatar ids (`10000002` Kamisato Ayaka ...). Not seen in a pull since 7.2,
+/// where a character comes as its card ([`PULLED_CARD_IDS`]).
 const PULLED_AVATAR_IDS: RangeInclusive<u64> = 10_000_001..=10_000_999;
+
+/// Character card items, as a pull carries a character: `1000 + n` for avatar
+/// `10000000 + n` below 100, `4000 + n` from 100 up. Between them are the
+/// Stella Fortunas (`1100 + n`, `5000 + n`), which sit beside the card in the
+/// transfer items and are never the pulled item.
+const PULLED_CARD_IDS: [RangeInclusive<u64>; 2] = [1_001..=1_099, 4_100..=4_999];
 
 /// Weapon ids: five-digit, 11xxx swords to 15xxx bows.
 const PULLED_WEAPON_IDS: RangeInclusive<u64> = 11_000..=15_999;
@@ -135,7 +142,7 @@ impl fmt::Debug for GachaAuthKey {
 }
 
 /// A wish made in game, from `DoGachaRsp`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GachaWish {
     /// The banner, one of [`GACHA_TYPES`]; `None` when more than one scalar
     /// held a banner-type value and no earlier answer had shown which field
@@ -143,6 +150,15 @@ pub struct GachaWish {
     pub gacha_type: Option<u32>,
     /// 1 or 10.
     pub pulls: u32,
+    /// The pulled items' ids in the reply's order, as the game sent them: a
+    /// weapon's id, or a character's card.
+    pub items: Vec<u32>,
+    /// The top-level fields that hold a 1. A flag is sent only when set, and
+    /// its field number is each version's own: which of these is Capturing
+    /// Radiance is the game data's to say.
+    pub flags: Vec<u32>,
+    /// When the server sent the reply, unix ms ([`crate::header_sent_ms`]).
+    pub sent_ms: Option<u64>,
 }
 
 fn is_game_biz(s: &str) -> bool {
@@ -228,16 +244,20 @@ fn varint_fields(bytes: &[u8]) -> Option<BTreeMap<u32, u64>> {
     Some(fields)
 }
 
+fn is_pulled_id(id: u64) -> bool {
+    PULLED_WEAPON_IDS.contains(&id)
+        || PULLED_CARD_IDS.iter().any(|ids| ids.contains(&id))
+        || PULLED_AVATAR_IDS.contains(&id)
+}
+
 /// Read a submessage as the pulled item (`ItemParam {item_id, count}`): a
-/// character or weapon id and, if present, a count of 1.
+/// character's (card or avatar) or weapon's id and, if present, a count of 1.
 fn read_pulled_item(bytes: &[u8]) -> Option<u64> {
     let fields = varint_fields(bytes)?;
     if fields.is_empty() || fields.len() > 2 {
         return None;
     }
-    let (ids, rest): (Vec<u64>, Vec<u64>) = fields
-        .values()
-        .partition(|id| PULLED_AVATAR_IDS.contains(id) || PULLED_WEAPON_IDS.contains(id));
+    let (ids, rest): (Vec<u64>, Vec<u64>) = fields.values().partition(|id| is_pulled_id(**id));
     match (ids.as_slice(), rest.as_slice()) {
         ([id], []) | ([id], [1]) => Some(*id),
         _ => None,
@@ -295,9 +315,10 @@ pub fn matches_do_gacha_rsp(data: &[u8]) -> Option<GachaWish> {
     if !PULL_COUNTS.contains(&entries.len()) {
         return None;
     }
-    for entry in &entries {
-        read_gacha_item(entry)?;
-    }
+    let items = entries
+        .iter()
+        .map(|entry| u32::try_from(read_gacha_item(entry)?).ok())
+        .collect::<Option<Vec<u32>>>()?;
 
     if !scalars
         .values()
@@ -340,6 +361,13 @@ pub fn matches_do_gacha_rsp(data: &[u8]) -> Option<GachaWish> {
     Some(GachaWish {
         gacha_type,
         pulls: entries.len() as u32,
+        items,
+        flags: scalars
+            .iter()
+            .filter(|(_, value)| **value == 1)
+            .map(|(tag, _)| *tag)
+            .collect(),
+        sent_ms: None,
     })
 }
 
@@ -818,15 +846,51 @@ mod tests {
         items
     }
 
+    fn banner_and_pulls(payload: &[u8]) -> Option<(Option<u32>, u32)> {
+        matches_do_gacha_rsp(payload).map(|wish| (wish.gacha_type, wish.pulls))
+    }
+
+    #[test]
+    fn a_character_comes_as_its_card_and_the_stella_fortuna_beside_it_is_not_it() {
+        let _guard = crate::learned_test_lock();
+        let mut items: Vec<Vec<u8>> = (0..8).map(|n| gacha_item(13_301 + n, false)).collect();
+        // Cards of avatars below and from 100; a repeat's entry carries its
+        // Stella Fortuna in the transfer items.
+        for (card, stella) in [(1_031, 1_131), (4_149, 5_149)] {
+            let mut entry = field_bytes(5, &field_bytes(1, &item_param(stella, 1)));
+            entry.extend(field_bytes(6, &item_param(card, 1)));
+            items.push(entry);
+        }
+        let wish = matches_do_gacha_rsp(&do_gacha_rsp(301, &items)).expect("a wish");
+        assert_eq!(wish.pulls, 10);
+        assert_eq!(
+            wish.items,
+            [
+                13_301, 13_302, 13_303, 13_304, 13_305, 13_306, 13_307, 13_308, 1_031, 4_149
+            ]
+        );
+        // A Stella Fortuna where the pulled item should be.
+        for stella in [1_131, 5_149] {
+            let items = [gacha_item(stella, false)];
+            assert_eq!(matches_do_gacha_rsp(&do_gacha_rsp(301, &items)), None);
+        }
+    }
+
+    #[test]
+    fn the_fields_that_hold_a_one_are_listed() {
+        let _guard = crate::learned_test_lock();
+        let mut payload = do_gacha_rsp(301, &ten_pull());
+        assert_eq!(matches_do_gacha_rsp(&payload).unwrap().flags, [7]);
+        payload.extend(field_varint(400, 1));
+        assert_eq!(matches_do_gacha_rsp(&payload).unwrap().flags, [7, 400]);
+    }
+
     #[test]
     fn a_ten_pull_is_read_with_its_banner() {
         let _guard = crate::learned_test_lock();
         assert_eq!(
-            matches_do_gacha_rsp(&do_gacha_rsp(301, &ten_pull())),
-            Some(GachaWish {
-                gacha_type: Some(301),
-                pulls: 10,
-            })
+            banner_and_pulls(&do_gacha_rsp(301, &ten_pull())),
+            Some((Some(301), 10))
         );
     }
 
@@ -834,18 +898,11 @@ mod tests {
     fn a_single_pull_on_each_banner_is_read() {
         let _guard = crate::learned_test_lock();
         for banner in GACHA_TYPES {
-            let wish = matches_do_gacha_rsp(&do_gacha_rsp(
+            let wish = banner_and_pulls(&do_gacha_rsp(
                 u64::from(banner),
                 &[gacha_item(15_401, false)],
             ));
-            assert_eq!(
-                wish,
-                Some(GachaWish {
-                    gacha_type: Some(banner),
-                    pulls: 1,
-                }),
-                "banner {banner}"
-            );
+            assert_eq!(wish, Some((Some(banner), 1)), "banner {banner}");
         }
     }
 
@@ -859,13 +916,7 @@ mod tests {
         out.extend(field_varint(7, 200));
         let item = [field_varint(2, 1), field_bytes(9, &item_param(11_401, 1))].concat();
         out.extend(field_bytes(3, &item));
-        assert_eq!(
-            matches_do_gacha_rsp(&out),
-            Some(GachaWish {
-                gacha_type: Some(200),
-                pulls: 1,
-            })
-        );
+        assert_eq!(banner_and_pulls(&out), Some((Some(200), 1)));
     }
 
     /// `DoGachaRsp` with the banner on field `banner_tag` instead of 1, and
@@ -887,13 +938,7 @@ mod tests {
         // Fields no other test's answer puts the banner on, so whatever
         // another test taught stays out of this one.
         let payload = do_gacha_rsp_on(901, 302, &[(902, 200)]);
-        assert_eq!(
-            matches_do_gacha_rsp(&payload),
-            Some(GachaWish {
-                gacha_type: None,
-                pulls: 1,
-            })
-        );
+        assert_eq!(banner_and_pulls(&payload), Some((None, 1)));
     }
 
     #[test]

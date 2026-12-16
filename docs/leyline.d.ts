@@ -842,6 +842,28 @@ export interface WishCursor {
   newestTime: Partial<Record<'301' | '302' | '500' | '200' | '100', string | null>>
 }
 
+/**
+ * [1.18.13] POST <api>/wishes/live: wishes as the game's reply told them, seconds after they
+ * were made. Sent only to a tracker whose answers say `upload.liveWishes: true`. The official
+ * history (WishImport) replaces them. At most 200 a request, oldest first; sending one again is
+ * harmless.
+ */
+export interface LiveWishes {
+  uid: string
+  wishes: {
+    /** The server's clock. */
+    time: UnixSeconds
+    gacha_type: 100 | 200 | 301 | 302 | 400 | 500
+    /** 1 or 10 character and weapon ids, in the reply's order. */
+    items: GameId[]
+    /**
+     * 301 and 400 only: whether the wish was Capturing Radiance (a ten-pull does not say which
+     * 5-star). Left out when Capture does not know this game version's flag.
+     */
+    radiance?: boolean
+  }[]
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // 4. Known quirks: kept as they are, since installed apps and stored data rely on them
 // ═════════════════════════════════════════════════════════════════════════════

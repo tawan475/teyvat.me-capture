@@ -5,13 +5,14 @@
 //! Android app: the key's per-login state ([`hub`]), the game's link
 //! ([`link`]), the paced API client ([`api`]), reading every banner
 //! ([`history`]), writing it as UIGF ([`uigf`]) and syncing it to the
-//! tracker ([`sync`]). Each app brings its own
+//! tracker ([`sync`]), and each wish as it is made ([`live`]). Each app brings its own
 //! HTTP client and clock.
 
 pub mod api;
 pub mod history;
 pub mod hub;
 pub mod link;
+pub mod live;
 pub mod sync;
 pub mod uigf;
 

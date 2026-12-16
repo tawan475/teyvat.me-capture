@@ -984,7 +984,8 @@ fn handle(state: &mut State, event: SnifferEvent, at: u64, hub: &WishHub) {
             // wish key's hub, not into the batch that may replace the data.
             let events = take_wish_events(&mut classified);
             if !events.is_empty() {
-                hub.forward(events, state.uid());
+                let data = state.player_data.as_ref();
+                hub.forward_live(events, state.uid(), |wish| data?.live_wish(wish));
             }
             apply(state, report, classified, at, hub);
         }

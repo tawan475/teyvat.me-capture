@@ -1,8 +1,8 @@
 {
-  "id": "fd0ee2b8fe97d701d0b0e37654615cf6cdd76e23",
-  "client": "CNRELWin7.3.0_R49815652_S49615968_D49815652 (Dimbreath dump ea9e3093, field names carried from client-7.2.0-b15d12b6; MonsterPreview from 7.2, none for PT21)",
+  "id": "790a526e4b3bae39ee4ee990051b41d3d2c1ceca",
+  "client": "CNRELWin7.3.0_R49815652_S49615968_D49815652 (Dimbreath dump ea9e3093, field names carried from client-7.2.0-b15d12b6; MonsterPreview decoded from the 7.3.0 client; GadgetExcelConfigData from the same dump)",
   "gameVersion": "7.3.0",
-  "release": "client-7.3.0-fd0ee2b8",
+  "release": "client-7.3.0-790a526e",
   "files": {
     "BinOutput/Scene/Point/scene100_point.json": "3eab4408b172c02d674639125bdcbf61e18538d8009f71e2f1b9f50cd5088ad2",
     "BinOutput/Scene/Point/scene101_point.json": "b1048952b9d21d61ac619ff950eb6864c3f4d9a7a976dc4587c3e078ed247742",
@@ -33,7 +33,7 @@
     "ExcelBinOutput/FlowerLandReputationTaskExcelConfigData.json": "05fc6b4d30f311484123409fb63268635503c755b88cf25df6c4d5b61e0b06bc",
     "ExcelBinOutput/ForgeExcelConfigData.json": "306f552214cc657d760f1280697b51b7694e8437f13a1d93c27d69175ba235c5",
     "ExcelBinOutput/FurnitureSuiteExcelConfigData.json": "875f571ded3efed7b9c15d110589b9f9e32bfa2c89247ac396f4b9e314f9290f",
-    "ExcelBinOutput/GadgetExcelConfigData.json": "f1d48a7a52479b651701324b05dac2660b744270a095a416c278e7d36e084dbd",
+    "ExcelBinOutput/GadgetExcelConfigData.json": "620f0f7e540c4d9e3491b4af33bf37b777f99b908db4c49bfde8055dac101d94",
     "ExcelBinOutput/HomeWorldEventExcelConfigData.json": "c1bb6e8c30e6dac9868e0392603a78d24c9b68e0bbb432aed79fe6fdedcae0dc",
     "ExcelBinOutput/LeyLineChallengeExcelConfigData.json": "0ae10a5419846bbeb98d591886134a5bd859228ceff58ca58e582f7f86e34726",
     "ExcelBinOutput/MaterialExcelConfigData.json": "add63f6720232a41e081aa02468c0434929cf869f81a2045bf4347eaa25edb53",
