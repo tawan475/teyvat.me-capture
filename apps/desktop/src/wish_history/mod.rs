@@ -224,7 +224,7 @@ pub(crate) fn status_line(key: Option<&WishKey>, now: Instant, game: GameStatus)
 /// The marks in the "seen this session" list.
 mod marks {
     pub(crate) const ICON_CHECK: &str = "✓";
-    pub(crate) const ICON_CLOSE: &str = "✗";
+    pub(crate) const ICON_CLOSE: &str = "×";
 }
 
 /// The "seen this session" list for the tooltip.

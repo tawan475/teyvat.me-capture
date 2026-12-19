@@ -95,6 +95,16 @@ async fn main() -> io::Result<()> {
             .compile()?;
     }
 
+    // This exe always runs elevated, and from wherever it was downloaded: a DLL
+    // of a system library's name beside it would be loaded first, elevated too.
+    // 0x800 is LOAD_LIBRARY_SEARCH_SYSTEM32 for every DLL it names. Not with
+    // pcap: Npcap keeps wpcap.dll in its own folder.
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+        && env::var_os("CARGO_FEATURE_PCAP").is_none()
+    {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
+
     // `cfg(unix)` in a build script describes the *host*, not the target, so it
     // silently drops the link directive when cross compiling a unix target from
     // a non-unix host (and vice versa).  CARGO_CFG_UNIX / CARGO_FEATURE_* are

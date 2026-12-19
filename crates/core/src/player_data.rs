@@ -845,7 +845,7 @@ pub struct LoginParts {
     pub world: bool,
     pub commissions: bool,
     pub anecdotes: bool,
-    /// The exploration points (`has_exploration_points`).
+    /// The exploration points.
     pub exploration: bool,
 }
 
@@ -1211,12 +1211,6 @@ impl PlayerData {
         let count = found.len();
         self.spincrystals = Some(found);
         Some(count)
-    }
-
-    /// Whether Paimon's Bargains was read this session, which a purchase is
-    /// read against.
-    pub fn has_bargains(&self) -> bool {
-        self.routine.bargains.is_some()
     }
 
     /// Take a shop purchase (`BuyGoodsRsp`'s goods): `true` when it was in

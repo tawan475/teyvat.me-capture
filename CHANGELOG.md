@@ -2,6 +2,23 @@
 
 Each release's section is its GitHub release notes (`.github/workflows/release.yaml`).
 
+## 1.18.14
+
+- The Windows app is about a quarter smaller. Nothing was taken out of it:
+  it carried picture formats it never opened and a second copy of the
+  secure connection code.
+- On Windows it no longer needs Microsoft's C++ runtime to be installed.
+- Security: the app always runs as administrator, so it now loads Windows'
+  own files only from the Windows folder, never from the folder it was
+  downloaded to. The libraries behind secure connections are updated.
+- A web page can no longer interrupt a sign-in by answering in the
+  tracker's place.
+- Android: a passing error from the tracker no longer signs you out; only
+  the tracker saying the sign-in is over does.
+- The log no longer holds the account name and UID the tracker answers an
+  import key with.
+- The cross before "Key invalid or unreachable" was an empty box.
+
 ## 1.18.13
 
 - Wishes reach the tracker within seconds of being made, without opening

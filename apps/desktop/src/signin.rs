@@ -554,6 +554,16 @@ impl Loopback {
                                 http_response("404 Not Found", "text/plain; charset=utf-8", "Not found"),
                             ));
                         }
+                        // Any page in the browser can ask this port for something: one
+                        // that guesses it must not end the sign-in. It gets its answer
+                        // and the wait for the tracker's goes on.
+                        Callback::StateMismatch => {
+                            let message = Callback::StateMismatch.page_message();
+                            tokio::spawn(write_and_close(
+                                stream,
+                                http_response("400 Bad Request", "text/plain; charset=utf-8", message),
+                            ));
+                        }
                         outcome => return Ok(CallbackHit { outcome, stream }),
                     }
                 }

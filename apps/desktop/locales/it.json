@@ -595,5 +595,5 @@
   "{0} · {1} not shared": "{0} · non condiviso: {1}",
   "✓ Saved {0} · {1}": "✓ Salvato {0} · {1}",
   "✓ Valid: {0} (UID {1})": "✓ Valida: {0} (UID {1})",
-  "✗ Key invalid or unreachable": "✗ Chiave non valida o irraggiungibile"
+  "× Key invalid or unreachable": "× Chiave non valida o irraggiungibile"
 }

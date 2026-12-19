@@ -595,5 +595,5 @@
   "{0} · {1} not shared": "{0} · {1} not shared",
   "✓ Saved {0} · {1}": "✓ Saved {0} · {1}",
   "✓ Valid: {0} (UID {1})": "✓ Valid: {0} (UID {1})",
-  "✗ Key invalid or unreachable": "✗ Key invalid or unreachable"
+  "× Key invalid or unreachable": "× Key invalid or unreachable"
 }

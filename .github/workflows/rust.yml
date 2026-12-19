@@ -57,7 +57,7 @@ jobs:
       # changes), and write caches only from pushes to develop/main: pull
       # requests restore them but don't save, which used to overflow the 10 GB
       # cache budget and evict the branch caches.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # One cache per leg; the two Windows legs used to share one key. Not
           # keyed on `features`: cache keys can't contain commas, and the Linux
@@ -143,7 +143,7 @@ jobs:
       # changes), and write caches only from pushes to develop/main: pull
       # requests restore them but don't save, which used to overflow the 10 GB
       # cache budget and evict the branch caches.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-workspace-crates: true
           save-if: ${{ github.event_name == 'push' }}
@@ -173,7 +173,7 @@ jobs:
       # changes), and write caches only from pushes to develop/main: pull
       # requests restore them but don't save, which used to overflow the 10 GB
       # cache budget and evict the branch caches.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-workspace-crates: true
           save-if: ${{ github.event_name == 'push' }}
@@ -196,12 +196,8 @@ jobs:
       - run: cargo clippy --locked -p teyvatme-game-data --all-targets --all-features -- -Dwarnings
       - run: cargo test --locked -p teyvatme-game-data --all-features
 
-  # update_rev.py is what turns "upstream pushed something" into a new pinned
-  # revision in Cargo.toml, and its two guards -- refuse to run under an active
-  # [patch], restore the manifest when the verification build fails -- are the
-  # only thing stopping an unverified dependency from being adopted. They get
-  # tested like the rest of the repo. The tests stub out git and cargo, so this
-  # leg needs no toolchain and finishes in seconds.
+  # The repository's Python scripts (the game data pin, the keys watch): their
+  # tests need no toolchain and finish in seconds.
   scripts:
     runs-on: ubuntu-latest
     steps:

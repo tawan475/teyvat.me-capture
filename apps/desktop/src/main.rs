@@ -823,9 +823,8 @@ pub fn data_dir() -> Result<PathBuf> {
 /// Where every HTTP client Teyvat.me builds starts, so that all of them use
 /// rustls.
 ///
-/// reqwest is compiled with two TLS stacks: its default, native-tls, and
-/// rustls, which `self_update` already uses for the release check. On Windows
-/// native-tls is SChannel, and the first HTTPS request through it (the wish
+/// It is the only TLS stack compiled in. reqwest's default, native-tls, is
+/// SChannel on Windows, and the first HTTPS request through it (the wish
 /// URL check at startup, or the tracker key check) cost about 30 MB that
 /// stayed for the life of the process, plus some 40 MB more for a moment while
 /// Windows built the certificate chain. The same request through rustls costs

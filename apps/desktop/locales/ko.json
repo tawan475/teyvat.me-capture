@@ -595,5 +595,5 @@
   "{0} · {1} not shared": "{0} · 공유 안 함: {1}",
   "✓ Saved {0} · {1}": "✓ {0} 저장됨 · {1}",
   "✓ Valid: {0} (UID {1})": "✓ 유효: {0} (UID {1})",
-  "✗ Key invalid or unreachable": "✗ 키가 잘못되었거나 연결할 수 없음"
+  "× Key invalid or unreachable": "× 키가 잘못되었거나 연결할 수 없음"
 }

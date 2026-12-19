@@ -507,10 +507,6 @@ impl AnimeGameData {
         Ok(&self.db()?.character_cards)
     }
 
-    pub fn has_data(&self) -> bool {
-        self.db.is_some()
-    }
-
     /// True when the loaded data is not the pinned data set's (or nothing is loaded).
     pub async fn needs_update_from(&self, pinned: &Pinned) -> Result<bool> {
         self.needs_update_impl(pinned).await
@@ -519,11 +515,6 @@ impl AnimeGameData {
     /// Builds the database from a pinned copy of the game data files (no network).
     pub async fn update_from(&mut self, pinned: &Pinned) -> Result<()> {
         self.update_impl(pinned).await
-    }
-
-    #[cfg(feature = "download")]
-    pub async fn needs_update(&self) -> Result<bool> {
-        self.needs_update_impl(&Dimbreath::new()?).await
     }
 
     async fn needs_update_impl<Source: GameDataSource>(&self, source: &Source) -> Result<bool> {

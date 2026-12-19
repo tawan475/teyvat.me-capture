@@ -595,5 +595,5 @@
   "{0} · {1} not shared": "{0} · paylaşılmıyor: {1}",
   "✓ Saved {0} · {1}": "✓ Kaydedildi {0} · {1}",
   "✓ Valid: {0} (UID {1})": "✓ Geçerli: {0} (UID {1})",
-  "✗ Key invalid or unreachable": "✗ Anahtar geçersiz ya da ulaşılamıyor"
+  "× Key invalid or unreachable": "× Anahtar geçersiz ya da ulaşılamıyor"
 }

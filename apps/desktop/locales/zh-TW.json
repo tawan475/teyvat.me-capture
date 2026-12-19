@@ -595,5 +595,5 @@
   "{0} · {1} not shared": "{0} · 未分享：{1}",
   "✓ Saved {0} · {1}": "✓ 已儲存 {0} · {1}",
   "✓ Valid: {0} (UID {1})": "✓ 有效：{0}（UID {1}）",
-  "✗ Key invalid or unreachable": "✗ 金鑰無效或無法連線"
+  "× Key invalid or unreachable": "× 金鑰無效或無法連線"
 }

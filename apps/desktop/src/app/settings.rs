@@ -994,7 +994,7 @@ impl TeyvatmeApp {
                 )
             })
         } else if !self.saved_state.tracker_import_key.is_empty() {
-            Some(small_text(tr("✗ Key invalid or unreachable"), pal.bad))
+            Some(small_text(tr("× Key invalid or unreachable"), pal.bad))
         } else {
             None
         };

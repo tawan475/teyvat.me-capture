@@ -595,5 +595,5 @@
   "{0} · {1} not shared": "{0} · không chia sẻ: {1}",
   "✓ Saved {0} · {1}": "✓ Đã lưu lúc {0} · {1}",
   "✓ Valid: {0} (UID {1})": "✓ Hợp lệ: {0} (UID {1})",
-  "✗ Key invalid or unreachable": "✗ Khóa không hợp lệ hoặc không kết nối được"
+  "× Key invalid or unreachable": "× Khóa không hợp lệ hoặc không kết nối được"
 }

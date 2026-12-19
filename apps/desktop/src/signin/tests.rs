@@ -397,6 +397,10 @@ async fn the_loopback_serves_one_callback_and_closes() {
     let favicon = raw_get(port, "/favicon.ico").await;
     assert!(favicon.starts_with("HTTP/1.1 404"), "{favicon}");
 
+    // Nor does a page that found the port and made up a state.
+    let forged = raw_get(port, "/callback?error=access_denied&state=S2").await;
+    assert!(forged.starts_with("HTTP/1.1 400"), "{forged}");
+
     let page = raw_get(port, "/callback?code=abc&state=S1").await;
     assert!(page.starts_with("HTTP/1.1 200 OK"), "{page}");
     assert!(page.contains("Content-Security-Policy: default-src 'none'"));
@@ -759,7 +763,7 @@ enum Browser {
     Allow,
     /// Cancel on the consent screen.
     Deny,
-    /// Another page sends a callback with a forged state.
+    /// Another page sends a callback with a forged state before the user allows it.
     ForgedState,
     /// Nothing ever comes back.
     Nothing,
@@ -792,7 +796,10 @@ fn harness(base: &str, tracker: Option<Arc<FakeTracker>>, browser: Browser) -> H
                 (Browser::ForgedState, Some(tracker)) => {
                     let redirect = tracker.authorize(&link);
                     let (before, _) = redirect.split_once("&state=").unwrap();
-                    format!("{before}&state=forged")
+                    let forged = format!("{before}&state=forged");
+                    let page = client().get(&forged).send().await.unwrap();
+                    assert_eq!(page.status(), 400);
+                    redirect
                 }
                 _ => return,
             };
@@ -1006,7 +1013,7 @@ async fn a_revoked_session_signs_out_on_its_next_request() {
 }
 
 #[tokio::test]
-async fn a_forged_state_never_reaches_the_token_endpoint() {
+async fn a_forged_state_neither_reaches_the_token_endpoint_nor_ends_the_sign_in() {
     let tracker = Arc::new(FakeTracker::start().await);
     let h = harness(
         &tracker.base,
@@ -1018,18 +1025,18 @@ async fn a_forged_state_never_reaches_the_token_endpoint() {
     h.auth.sign_in(&client).await;
 
     assert!(
-        matches!(status(&h), AuthStatus::SignedOut { notice: Some(_) }),
+        matches!(status(&h), AuthStatus::SignedIn { .. }),
         "{:?}",
         status(&h)
     );
-    assert!(
-        !tracker
-            .state()
-            .requests
-            .iter()
-            .any(|(_, path, _)| path == "/api/oauth/token")
-    );
-    assert_eq!(stored(&h, &tracker.origin()), None);
+    // Only the tracker's own answer was exchanged.
+    let exchanges = tracker
+        .state()
+        .requests
+        .iter()
+        .filter(|(_, path, _)| path == "/api/oauth/token")
+        .count();
+    assert_eq!(exchanges, 1);
 }
 
 #[tokio::test]

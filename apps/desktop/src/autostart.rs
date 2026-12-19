@@ -791,7 +791,7 @@ fn reveal_in_explorer(path: &str) {
 #[cfg(windows)]
 mod windows_impl {
     use std::os::windows::process::CommandExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
     use anyhow::{Context as _, Result, bail};
@@ -817,8 +817,17 @@ mod windows_impl {
         w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
     const RUN_VALUE: PCWSTR = w!("Irminsul");
 
+    /// The Windows folder. Programs are named by their full path: a bare name
+    /// is looked up beside this (always elevated) exe before System32.
+    fn windows_dir() -> PathBuf {
+        std::env::var_os("SystemRoot")
+            .or_else(|| std::env::var_os("windir"))
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+    }
+
+    /// A console program of System32, without its window.
     fn hidden(program: &str) -> Command {
-        let mut command = Command::new(program);
+        let mut command = Command::new(windows_dir().join("System32").join(program));
         command.creation_flags(CREATE_NO_WINDOW);
         command
     }
@@ -922,7 +931,7 @@ mod windows_impl {
             }
         }
 
-        let output = hidden("schtasks")
+        let output = hidden("schtasks.exe")
             .args(["/Query", "/TN", name, "/XML"])
             .output()
             .context("could not run schtasks")?;
@@ -953,7 +962,9 @@ mod windows_impl {
             _ => {}
         }
 
-        let output = hidden("whoami").output().context("could not run whoami")?;
+        let output = hidden("whoami.exe")
+            .output()
+            .context("could not run whoami")?;
         let user = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if !output.status.success() || user.is_empty() {
             bail!("could not tell who is signed in: {}", describe(&output));
@@ -981,7 +992,7 @@ mod windows_impl {
         std::fs::write(&file, utf16le_with_bom(&xml))
             .with_context(|| format!("could not write {file:?}"))?;
 
-        let output = hidden("schtasks")
+        let output = hidden("schtasks.exe")
             .args(["/Create", "/TN", TASK_NAME, "/XML"])
             .arg(&file)
             .arg("/F")
@@ -1000,7 +1011,7 @@ mod windows_impl {
     }
 
     fn delete_named_task(name: &str) -> Result<()> {
-        let output = hidden("schtasks")
+        let output = hidden("schtasks.exe")
             .args(["/Delete", "/TN", name, "/F"])
             .output()
             .context("could not run schtasks")?;
@@ -1122,7 +1133,7 @@ mod windows_impl {
     pub fn reveal_in_explorer(path: &str) {
         // Explorer reads its own command line: `/select,` and the quoted path
         // must reach it as written, which `arg` quoting would not do.
-        if let Err(e) = Command::new("explorer")
+        if let Err(e) = Command::new(windows_dir().join("explorer.exe"))
             .raw_arg(format!("/select,\"{path}\""))
             .spawn()
         {

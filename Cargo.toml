@@ -33,6 +33,12 @@ tokio = { version = "1.47.1", features = [
 
 [profile.release]
 opt-level = 2
+# 3 MB less than the default 16 (measured on 1.18.13 for Windows); link-time
+# optimization on top of it saves nothing more. The build takes longer.
+codegen-units = 1
+# Symbols are in no release (the Linux file was stripped already; macOS
+# carried 6 MB of them).
+strip = "symbols"
 
 # Optimize all dependencies even in debug builds:
 [profile.dev.package."*"]

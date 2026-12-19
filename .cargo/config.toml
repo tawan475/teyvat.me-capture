@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 tawan475
+
+# The C runtime inside the exe: VCRUNTIME140.dll is no part of a clean Windows,
+# and without it the app did not start.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

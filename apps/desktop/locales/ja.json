@@ -595,5 +595,5 @@
   "{0} · {1} not shared": "{0} · 共有しない：{1}",
   "✓ Saved {0} · {1}": "✓ {0} を保存 · {1}",
   "✓ Valid: {0} (UID {1})": "✓ 有効：{0}（UID {1}）",
-  "✗ Key invalid or unreachable": "✗ キーが無効か接続できません"
+  "× Key invalid or unreachable": "× キーが無効か接続できません"
 }

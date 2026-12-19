@@ -3796,7 +3796,8 @@ async fn verify_tracker_key(
         .await
         .map_err(|e| anyhow!("Failed to read response: {}", e))?;
 
-    tracing::info!("Verify key response ({}): {}", status, body);
+    // Not the body: it has the account's name and UID.
+    tracing::info!("Verify key response: {status}");
     if !status.is_success() {
         return Err(anyhow!("Verify failed: HTTP {}", status));
     }

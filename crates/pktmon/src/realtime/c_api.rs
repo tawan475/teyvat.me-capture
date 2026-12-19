@@ -2,7 +2,9 @@ use std::ffi::c_void;
 use std::mem::transmute;
 
 use windows::Win32::Foundation::{GetLastError, HMODULE};
-use windows::Win32::System::LibraryLoader::{FreeLibrary, GetProcAddress, LoadLibraryA};
+use windows::Win32::System::LibraryLoader::{
+    FreeLibrary, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExA,
+};
 use windows::core::{HRESULT, PCWSTR};
 use windows::{core as win, s};
 
@@ -282,7 +284,7 @@ pub struct PacketMonitorApi {
 impl PacketMonitorApi {
     pub fn new() -> win::Result<Self> {
         unsafe {
-            let module = LoadLibraryA(s!("PktMonApi.dll"))?;
+            let module = LoadLibraryExA(s!("PktMonApi.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
 
             macro_rules! get_proc_address {
                 ($name:expr) => {

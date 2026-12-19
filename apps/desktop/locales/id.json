@@ -595,5 +595,5 @@
   "{0} · {1} not shared": "{0} · {1} tidak dibagikan",
   "✓ Saved {0} · {1}": "✓ Tersimpan {0} · {1}",
   "✓ Valid: {0} (UID {1})": "✓ Valid: {0} (UID {1})",
-  "✗ Key invalid or unreachable": "✗ Kunci tidak valid atau tidak terjangkau"
+  "× Key invalid or unreachable": "× Kunci tidak valid atau tidak terjangkau"
 }

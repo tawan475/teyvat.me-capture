@@ -411,11 +411,6 @@ impl PlayerData {
         }
     }
 
-    /// Whether the world's exploration points are held.
-    pub fn has_exploration_points(&self) -> bool {
-        self.exploration.explore.is_some()
-    }
-
     /// Whether the scene requests have named whose world the player is in
     /// (the login's world enter, 4 s after the bag).
     pub fn world_known(&self) -> bool {

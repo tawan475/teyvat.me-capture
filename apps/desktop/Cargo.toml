@@ -55,7 +55,8 @@ egui = "0.32"
 # and written as eframe does. Both already in the graph through eframe.
 egui-winit = { version = "0.32", default-features = false, features = ["serde"] }
 ron = "0.10"
-egui_extras = { version = "0.32.2", features = ["image", "svg", "webp"] }
+# Every picture in the window is an SVG (src/ui/icons.rs).
+egui_extras = { version = "0.32.2", features = ["svg"] }
 # The OS's own Save and Choose folder dialogs: the Explorer dialog on Windows,
 # NSSavePanel on macOS, the desktop portal (D-Bus, no GTK) on Linux.
 rfd = "0.17.2"
@@ -71,14 +72,16 @@ futures-util = "0.3.31"
 indexmap = "2.11.1"
 log = "0.4.27"
 open = "5.3.2"
-# The rustls features are for memory: every client Teyvat.me builds selects
-# rustls (see `http_client_builder` in `src/main.rs`), because the default
-# native-tls is SChannel on Windows, and its first HTTPS request leaves about
-# 30 MB behind for the life of the process. `rustls-tls` adds the bundled
+# rustls only, for memory (see `http_client_builder` in `src/main.rs`): the
+# default native-tls is SChannel on Windows, and its first HTTPS request leaves
+# about 30 MB behind for the life of the process. `rustls-tls` adds the bundled
 # Mozilla roots and `rustls-tls-native-roots` the OS store, so a root the user
-# installed (an antivirus or company proxy) is still trusted. Neither is a new
-# TLS stack: self_update already compiles rustls in for the release check.
-reqwest = { version = "0.12.23", features = [
+# installed (an antivirus or company proxy) is still trusted. The other three
+# are reqwest's defaults without native-tls.
+reqwest = { version = "0.12.23", default-features = false, features = [
+	"charset",
+	"http2",
+	"system-proxy",
 	"gzip",
 	"stream",
 	"multipart",
@@ -89,7 +92,10 @@ reqwest = { version = "0.12.23", features = [
 # release tarball be unpacked before `self_replace` installs the binary
 # inside it. Without it `src/update.rs` can only refuse the asset, which
 # leaves Linux with no in-app update path at all.
-self_update = { version = "0.42.0", features = ["compression-flate2"] }
+self_update = { version = "0.42.0", default-features = false, features = [
+	"compression-flate2",
+	"rustls",
+] }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = { version = "1.0.143", features = ["alloc"] }
 # SHA-256 for the sign-in's PKCE challenge (RFC 7636 S256). Already in the
@@ -104,7 +110,9 @@ tracing = { version = "0.1.41" }
 tracing-appender = "0.2.3"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
 tray-icon = { version = "0.24.1", default-features = false, features = [ "gtk" ] }
-image = "0.25.9"
+# One PNG, the window and tray icon: the default features bring an AV1 encoder,
+# EXR, TIFF and more (5.6 MB of the Windows file).
+image = { version = "0.25.9", default-features = false, features = ["png"] }
 single-instance = "0.3.3"
 # The system's language (Windows, macOS, Linux), for the app's (src/i18n.rs).
 sys-locale = "0.3.2"

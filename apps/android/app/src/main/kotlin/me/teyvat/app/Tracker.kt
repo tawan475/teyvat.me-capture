@@ -324,7 +324,8 @@ class Tracker(private val context: Context, private val prefs: Prefs, private va
                 null,
             )
         } catch (e: HttpError) {
-            if (e.status == 400 || e.status == 401) {
+            // Only this says the sign-in is over (as on the PC): any other refusal may pass.
+            if (e.code == "invalid_grant") {
                 forget(revoked = true)
                 throw SignedOut()
             }
