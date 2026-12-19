@@ -68,8 +68,11 @@ android {
 
     buildTypes {
         getByName("release") {
-            // Not minified: R8 is untested with the JNI bridge.
-            isMinifyEnabled = false
+            // R8 takes out the library code nothing calls (two thirds of the
+            // APK). What Rust calls by name is kept in proguard-rules.pro.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("upload")
         }
     }
