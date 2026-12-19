@@ -2864,8 +2864,11 @@ mod tests {
         );
         // A fourth and a fifth boss at full price: still 0 of 3 left (read as 3 of 5 before).
         assert_eq!(
-            weekly_discounts(&[v(1, 5), v(2, 3), v(3, 30), v(4, 60)].concat())
-                .map(|w| (w.used, w.limit, w.left())),
+            weekly_discounts(&[v(1, 5), v(2, 3), v(3, 30), v(4, 60)].concat()).map(|w| (
+                w.used,
+                w.limit,
+                w.left()
+            )),
             Some((3, 3, 0))
         );
         // Spots without a monster config: something else.
