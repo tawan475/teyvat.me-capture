@@ -21,6 +21,8 @@ Each release's section is its GitHub release notes (`.github/workflows/release.y
 - The log no longer holds the account name and UID the tracker answers an
   import key with.
 - The cross before "Key invalid or unreachable" was an empty box.
+- Today: Trounce Domains said half-price claims were left once you had claimed
+  a fourth weekly boss. It now stays at none left.
 
 ## 1.18.13
 

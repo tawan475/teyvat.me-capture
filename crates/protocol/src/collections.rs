@@ -1344,26 +1344,32 @@ fn monster_config(bytes: &[u8]) -> bool {
     })
 }
 
-/// A nested `{used, limit, cost, full cost}`: two pairs of small numbers,
-/// used no more than the limit (at most 10) and the cost below the full cost
-/// (at most 1,000 resin).
+/// Weekly boss claims at half price each week, the same in every version.
+const HALF_PRICE_CLAIMS: u64 = 3;
+
+/// A nested `{claims, limit, cost, full cost}`: two pairs of small numbers,
+/// the claims and the limit of those at half price (at most 15: there are as
+/// many claims as bosses) and the cost below the full cost (at most 1,000
+/// resin). The claims go past the limit (a fourth boss at full price), so the
+/// limit is told by its value, and they count as used up to it.
 fn weekly_discounts(bytes: &[u8]) -> Option<WeeklyDiscounts> {
     let e = entry(bytes)?;
     if !e.lists.is_empty() || !e.other.is_empty() || e.fixed || e.varints.len() > 4 {
         return None;
     }
-    let mut small: Vec<u64> = e.varints.values().copied().filter(|v| *v <= 10).collect();
+    let mut small: Vec<u64> = e.varints.values().copied().filter(|v| *v <= 15).collect();
     let mut resin: Vec<u64> = e
         .varints
         .values()
         .copied()
-        .filter(|v| *v > 10 && *v <= 1_000)
+        .filter(|v| *v > 15 && *v <= 1_000)
         .collect();
     small.sort_unstable();
     resin.sort_unstable();
     // proto3 leaves 0 off: none used yet shows as the limit alone.
     let (used, limit) = match small.as_slice() {
         [limit] => (0, *limit),
+        [HALF_PRICE_CLAIMS, _more] => (HALF_PRICE_CLAIMS, HALF_PRICE_CLAIMS),
         [used, limit] => (*used, *limit),
         _ => return None,
     };
@@ -2855,6 +2861,12 @@ mod tests {
         assert_eq!(
             weekly_discounts(&[v(1, 3), v(2, 3), v(3, 30), v(4, 60)].concat()).map(|w| w.left()),
             Some(0)
+        );
+        // A fourth and a fifth boss at full price: still 0 of 3 left (read as 3 of 5 before).
+        assert_eq!(
+            weekly_discounts(&[v(1, 5), v(2, 3), v(3, 30), v(4, 60)].concat())
+                .map(|w| (w.used, w.limit, w.left())),
+            Some((3, 3, 0))
         );
         // Spots without a monster config: something else.
         let bare = [
