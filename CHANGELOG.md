@@ -4,6 +4,9 @@ Each release's section is its GitHub release notes (`.github/workflows/release.y
 
 ## 1.18.14
 
+- Settings > Export can delete old files: with "Delete old files" on, the
+  files the app saved by itself go after the days you pick. The newest one
+  always stays, and files you saved or renamed yourself are never touched.
 - The Windows app is about a quarter smaller. Nothing was taken out of it:
   it carried picture formats it never opened and a second copy of the
   secure connection code.

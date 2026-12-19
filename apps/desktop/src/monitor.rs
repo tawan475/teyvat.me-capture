@@ -148,6 +148,34 @@ fn now_ns() -> u64 {
 }
 
 /// A path's file name, for the activity line.
+/// Delete the automatic exports in `dir` older than `keep_days`
+/// (`teyvatme_core::stale_auto_exports` says which). One that cannot be
+/// deleted (open elsewhere) is tried again after the next export.
+fn delete_stale_exports(dir: &std::path::Path, now: chrono::NaiveDateTime, keep_days: u32) {
+    let names: Vec<String> = match std::fs::read_dir(dir) {
+        Ok(entries) => entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect(),
+        Err(e) => {
+            tracing::warn!("could not list {dir:?} for old exports: {e}");
+            return;
+        }
+    };
+    let stale = teyvatme_core::stale_auto_exports(names.iter().map(String::as_str), now, keep_days);
+    let mut deleted = 0;
+    for name in stale {
+        match std::fs::remove_file(dir.join(name)) {
+            Ok(()) => deleted += 1,
+            Err(e) => tracing::warn!("could not delete the old export {name}: {e}"),
+        }
+    }
+    if deleted > 0 {
+        tracing::info!("deleted {deleted} automatic exports older than {keep_days} days");
+    }
+}
+
 fn file_name(path: &std::path::Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -2551,8 +2579,9 @@ impl Monitor {
 
         std::fs::create_dir_all(&output_dir)
             .with_context(|| format!("Unable to create output directory {:?}", output_dir))?;
+        let now = chrono::Local::now();
         let file_name =
-            teyvatme_core::export_file_name(chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"));
+            teyvatme_core::export_file_name(now.format(teyvatme_core::AUTO_EXPORT_DATE));
         let path = output_dir.join(file_name);
 
         // `fs::write` rather than a `BufWriter`: the buffered version reported
@@ -2560,6 +2589,10 @@ impl Monitor {
         // a `Drop` that discards its error.
         std::fs::write(&path, json).with_context(|| format!("Unable to write file {:?}", path))?;
 
+        // Only once the new one is safely there.
+        if let Some(keep_days) = saved_state.save_result_keep_days {
+            delete_stale_exports(&output_dir, now.naive_local(), keep_days);
+        }
         Ok(path)
     }
 
@@ -3944,6 +3977,36 @@ pub(crate) fn load_keys() -> Result<HashMap<u16, Vec<u8>>> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn old_automatic_exports_are_deleted_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let stays = [
+            "leyline-2026-12-20_11-00-00.json",
+            "leyline-2026-12-19_11-00-00.json",
+            "leyline-2026-10-01_11-00.json", // saved by hand
+            "notes.txt",
+        ];
+        for name in stays.iter().chain(&["leyline-2026-10-01_11-00-00.json"]) {
+            std::fs::write(dir.path().join(name), "{}").unwrap();
+        }
+        // A folder is never touched, whatever it is called.
+        let folder = dir.path().join("leyline-2026-10-02_11-00-00.json");
+        std::fs::create_dir(&folder).unwrap();
+
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 20)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        delete_stale_exports(dir.path(), now, 7);
+        for name in stays {
+            assert!(dir.path().join(name).exists(), "{name}");
+        }
+        assert!(folder.is_dir());
+        assert!(!dir.path().join("leyline-2026-10-01_11-00-00.json").exists());
+        // A folder that is gone is no reason to stop.
+        delete_stale_exports(&dir.path().join("nowhere"), now, 7);
+    }
 
     /// The protocol crate's `lookup_initial_key` picks a key by the encrypted
     /// command's first two bytes, big-endian, XOR 0x4567. A plain command

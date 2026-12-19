@@ -115,6 +115,10 @@ pub struct SavedAppState {
     pub save_result_to_file: bool,
     #[serde(default)]
     pub save_result_folder: Option<PathBuf>,
+    /// Delete automatic exports older than this many days after each new one;
+    /// `None` (the default) keeps them all.
+    #[serde(default)]
+    pub save_result_keep_days: Option<u32>,
     pub log_raw_packets: bool,
     /// Capture through raw sockets instead of pktmon's real-time stream
     /// (Windows; `capture/raw_backend.rs`). Turned on by itself on a PC that
@@ -387,6 +391,7 @@ impl Default for SavedAppState {
             start_on_startup: false,
             save_result_to_file: false,
             save_result_folder: None,
+            save_result_keep_days: None,
             log_raw_packets: false,
             compatible_capture: false,
             tracing_level: Default::default(),

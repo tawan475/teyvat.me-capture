@@ -483,6 +483,21 @@ impl TeyvatmeApp {
                     });
                 });
             });
+            if self.saved_state.save_result_to_file {
+                let keep_days = &mut self.saved_state.save_result_keep_days;
+                let mut delete_old = keep_days.is_some();
+                switch_row(
+                    ui,
+                    tr("Delete old files"),
+                    Some(secondary_text(tr("The newest always stays"), pal.tx2)),
+                    &mut delete_old,
+                    true,
+                );
+                *keep_days = delete_old.then(|| keep_days.unwrap_or(DEFAULT_KEEP_DAYS));
+                if let Some(days) = keep_days {
+                    steppers(ui, &mut [(tr("Days to keep"), days, 1, MAX_KEEP_DAYS)]);
+                }
+            }
         });
 
         overline(ui, tr("Filters"));
@@ -1468,6 +1483,11 @@ fn level_name(level: TracingLevel) -> &'static str {
         TracingLevel::VerboseTrace => tr("Verbose trace"),
     }
 }
+
+/// Days of automatic exports kept when "Delete old files" is first turned on,
+/// and the most it offers.
+const DEFAULT_KEEP_DAYS: u32 = 30;
+const MAX_KEEP_DAYS: u32 = 365;
 
 /// Indented steppers for a filter group.
 fn steppers(ui: &mut Ui, rows: &mut [(&str, &mut u32, u32, u32)]) {
