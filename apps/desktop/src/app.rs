@@ -948,6 +948,9 @@ pub struct TeyvatmeApp {
     /// leaves killing the process as the only exit. Set from the Linux tray
     /// thread once its menu is up, hence the atomic.
     tray_menu_ready: Arc<AtomicBool>,
+    /// Started minimized for the tray before the tray was there: a window
+    /// still minimized once it is goes on to it.
+    tray_when_ready: bool,
 
     /// The window was minimized last frame, to see the title bar's minimize
     /// button pressed.
@@ -1680,9 +1683,12 @@ impl TeyvatmeApp {
         // `TrayIconEvent` is never delivered there, no way at all to get a
         // hidden window back.
         #[cfg(target_os = "linux")]
+        crate::x11::watch_minimize(cc);
+        #[cfg(target_os = "linux")]
         {
             let tray_menu_ready = Arc::clone(&tray_menu_ready);
             let ctx = cc.egui_ctx.clone();
+            let ctx_ready = ctx.clone();
             std::thread::spawn(move || {
                 // `gtk::init().unwrap()` here took the whole app down on any
                 // machine without a usable display.
@@ -1727,8 +1733,9 @@ impl TeyvatmeApp {
                     }
                 }));
 
-                // Only now is "minimize to tray" something the user can undo.
-                tray_menu_ready.store(true, Ordering::Relaxed);
+                // Only now is "minimize to tray" something the user can undo,
+                // where there is a tray.
+                crate::x11::follow_tray(&ctx_ready, tray_menu_ready);
 
                 gtk::main();
             });
@@ -1742,6 +1749,7 @@ impl TeyvatmeApp {
             update_status,
             restart_requested,
             tray_menu_ready,
+            tray_when_ready: false,
             game_missed_modal_open: false,
             game_missed_modal_shown_for: None,
             game_kill_rx: None,
@@ -2043,6 +2051,8 @@ impl TeyvatmeApp {
                 return;
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            #[cfg(target_os = "linux")]
+            crate::x11::withdraw();
             return;
         }
 

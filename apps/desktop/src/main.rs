@@ -44,6 +44,8 @@ mod ui;
 mod update;
 mod window_record;
 mod wish_history;
+#[cfg(target_os = "linux")]
+mod x11;
 
 /// The community server (Settings › About and the quick bar).
 pub(crate) const DISCORD_URL: &str = "https://discord.gg/W6GUY3UtAx";
@@ -581,6 +583,8 @@ fn main() -> eframe::Result {
     };
     #[cfg(windows)]
     let native_options = direct3d(native_options);
+    #[cfg(target_os = "linux")]
+    let native_options = x11::prefer(native_options);
     // A relaunch the app did by itself (`--after-update --minimized`) comes
     // back out of sight, where the window was; one the user clicked comes to
     // the front.

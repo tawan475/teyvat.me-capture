@@ -48,10 +48,12 @@ impl TeyvatmeApp {
         // since hiding a minimized window makes eframe spin a core.
         if cfg!(not(windows))
             && minimized
-            && !self.was_minimized
+            && (!self.was_minimized || self.tray_when_ready)
             && self.saved_state.minimize_to_tray == Some(true)
             && !HIDDEN_TO_TRAY.load(Ordering::Relaxed)
+            && self.tray_menu_ready.load(Ordering::Relaxed)
         {
+            self.tray_when_ready = false;
             self.minimize(ctx, true);
         }
         self.was_minimized = minimized;
@@ -66,6 +68,9 @@ impl TeyvatmeApp {
             StartWindow::Minimized => {
                 let to_tray = self.saved_state.minimize_to_tray == Some(true);
                 tracing::info!(to_tray, "starting minimized");
+                // Linux builds the tray on its own thread, after this frame:
+                // on the taskbar until then.
+                self.tray_when_ready = to_tray && !self.tray_menu_ready.load(Ordering::Relaxed);
                 self.minimize(ctx, to_tray);
             }
             StartWindow::Front => {

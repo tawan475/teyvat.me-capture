@@ -23,6 +23,11 @@ Each release's section is its GitHub release notes (`.github/workflows/release.y
 - The cross before "Key invalid or unreachable" was an empty box.
 - Today: Trounce Domains said half-price claims were left once you had claimed
   a fourth weekly boss. It now stays at none left.
+- Linux: minimizing to the tray works on Wayland desktops such as KDE
+  Plasma, and the tray's Restore brings the window back. The window now opens
+  through XWayland there, since Wayland itself lets no app do either.
+- Linux: "Start at sign-in" and "Start minimized" work. They write a file to
+  your autostart folder, which the desktop's own startup settings also list.
 
 ## 1.18.13
 

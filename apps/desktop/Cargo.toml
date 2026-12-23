@@ -192,6 +192,9 @@ pcap = { version = "2.3.0", features = ["capture-stream"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 caps = "0.5.6"
 gtk = "0.18.2"
+# Which window system to open on, and being told of a minimize (`src/x11.rs`).
+# Already in the graph through winit.
+x11rb = { version = "0.13.2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.177"

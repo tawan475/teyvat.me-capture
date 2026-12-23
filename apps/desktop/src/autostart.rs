@@ -23,12 +23,18 @@
 //! [`MINIMIZED_ARG`] argument: like the checkbox, Task Scheduler holds it, so
 //! no saved setting can disagree with what sign-in will do.
 //!
+//! On Linux it is the desktop's own autostart folder: [`DESKTOP_FILE`] in
+//! `~/.config/autostart` (the XDG Autostart specification), which KDE, GNOME,
+//! Xfce and the others all run at sign-in. The file holds the state there as
+//! the task does on Windows. The app still needs its capture right
+//! (`admin.rs`), which a file in that folder can't give.
+//!
 //! Everything that builds or reads text is a plain function, tested on every
-//! platform; only `windows_impl` touches the system. Elsewhere the checkbox
-//! fails the way it always has.
+//! platform; only `windows_impl` and `linux_impl` touch the system. On macOS
+//! the checkbox fails the way it always has.
 
-// The text helpers are only called from `windows_impl` outside the tests.
-#![cfg_attr(not(windows), allow(dead_code))]
+// Each system uses its own half of the text helpers outside the tests.
+#![allow(dead_code)]
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -282,6 +288,124 @@ pub fn decode_task_xml(bytes: &[u8]) -> String {
     }
 }
 
+/// The autostart entry's file name in the XDG autostart folder.
+pub const DESKTOP_FILE: &str = "me.teyvat.Capture.desktop";
+
+/// One `Exec` argument, quoted as the Desktop Entry specification asks: in
+/// double quotes with `"`, `` ` ``, `$` and `\` escaped, `%` doubled (a lone
+/// one starts a field code), and every backslash doubled once more because
+/// the value is a string, whose own escapes are undone first.
+fn quote_exec_arg(arg: &str) -> String {
+    let mut out = String::from("\"");
+    for c in arg.chars() {
+        match c {
+            '\\' => out.push_str(r"\\\\"),
+            '"' | '`' | '$' => {
+                out.push_str(r"\\");
+                out.push(c);
+            }
+            '%' => out.push_str("%%"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The autostart entry that starts `exe` at sign-in.
+pub fn desktop_entry(exe: &str, minimized: bool) -> String {
+    let exe = quote_exec_arg(exe);
+    let arguments = if minimized {
+        format!(" {MINIMIZED_ARG}")
+    } else {
+        String::new()
+    };
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Version=1.0\n\
+         Name=Teyvat.me Capture\n\
+         Comment=Starts Teyvat.me Capture when you sign in. Set in its Settings.\n\
+         Exec={exe}{arguments}\n\
+         Terminal=false\n\
+         X-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+/// Read an autostart entry back: what it runs, and whether it is on (a
+/// desktop's own startup settings switch one off with `Hidden` or GNOME's
+/// key).
+pub fn parse_desktop_entry(text: &str) -> RegisteredTask {
+    let mut in_entry = false;
+    let (mut exec, mut hidden, mut gnome) = (None, false, true);
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=').filter(|_| in_entry) else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "Exec" => exec = Some(value),
+            "Hidden" => hidden = value == "true",
+            "X-GNOME-Autostart-enabled" => gnome = value != "false",
+            _ => {}
+        }
+    }
+    let mut arguments = exec.map(split_exec).unwrap_or_default().into_iter();
+    let command = arguments.next().filter(|command| !command.is_empty());
+    RegisteredTask {
+        enabled: command.is_some() && !hidden && gnome,
+        command,
+        minimized: arguments.any(|argument| argument == MINIMIZED_ARG),
+    }
+}
+
+/// The arguments of an `Exec` value (the reverse of [`quote_exec_arg`]).
+fn split_exec(value: &str) -> Vec<String> {
+    // The string's own escapes first.
+    let mut text = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            text.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => text.push(' '),
+            Some('n') => text.push('\n'),
+            Some('t') => text.push('\t'),
+            Some('r') => text.push('\r'),
+            Some('\\') | None => text.push('\\'),
+            Some(other) => text.extend(['\\', other]),
+        }
+    }
+
+    let mut arguments = Vec::new();
+    let mut current: Option<String> = None;
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                current.get_or_insert_default();
+            }
+            '\\' if quoted => current.get_or_insert_default().extend(chars.next()),
+            '%' if chars.peek() == Some(&'%') => {
+                chars.next();
+                current.get_or_insert_default().push('%');
+            }
+            c if c.is_whitespace() && !quoted => arguments.extend(current.take()),
+            c => current.get_or_insert_default().push(c),
+        }
+    }
+    arguments.extend(current);
+    arguments
+}
+
 /// What a registered task does, as far as this feature cares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegisteredTask {
@@ -435,17 +559,79 @@ struct JobResult {
     snapshot: Snapshot,
 }
 
+/// The state the Settings rows show, from what is registered.
+#[cfg(any(windows, target_os = "linux"))]
+fn snapshot_of(task: Option<RegisteredTask>) -> Snapshot {
+    use std::path::Path;
+
+    /// The final path of an existing file (links and 8.3 names resolved), or
+    /// the path as given.
+    fn canonical(path: &str) -> String {
+        std::fs::canonicalize(path)
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|_| path.to_string())
+    }
+
+    let enabled = task.as_ref().is_some_and(|task| task.enabled);
+    let minimized = task.as_ref().is_some_and(|task| task.minimized);
+    let registered = task
+        .and_then(|task| task.command)
+        .map(|command| clean_exe_path(&command));
+    let current = std::env::current_exe()
+        .ok()
+        .map(|exe| clean_exe_path(&exe.display().to_string()));
+
+    let registered_modified = registered
+        .as_deref()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .filter(|metadata| metadata.is_file())
+        .and_then(|metadata| metadata.modified().ok())
+        .map(|modified| {
+            chrono::DateTime::<chrono::Local>::from(modified)
+                .format(&format!("%Y-%m-%d {}", crate::clock::hm()))
+                .to_string()
+        });
+    let registered_exists = registered
+        .as_deref()
+        .is_some_and(|path| Path::new(path).is_file());
+    let warning = current.as_deref().and_then(|current| {
+        startup_warning(
+            enabled,
+            registered.as_deref().map(canonical).as_deref(),
+            &canonical(current),
+            registered_exists,
+        )
+    });
+
+    Snapshot {
+        enabled,
+        minimized,
+        warning,
+        registered,
+        registered_modified,
+        current,
+    }
+}
+
+/// Whether this system has a way to start the app at sign-in.
+const SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
+
 #[cfg(windows)]
 fn run(job: Job) -> JobResult {
     windows_impl::run(job)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn run(job: Job) -> JobResult {
+    linux_impl::run(job)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn run(job: Job) -> JobResult {
     let outcome = match job {
         Job::Migrate | Job::Refresh => Ok(None),
         Job::Enable { .. } | Job::Disable | Job::Repoint { .. } => {
-            Err("Start on startup is only supported on Windows".to_string())
+            Err("Start on startup is not supported on this system".to_string())
         }
     };
     JobResult {
@@ -467,7 +653,7 @@ pub struct Startup {
 }
 
 impl Startup {
-    /// On Windows, also moves an old Run entry to a task and reads the state.
+    /// Reads the state; on Windows, also moves an old Run entry to a task.
     pub fn new(ctx: &Context) -> Self {
         let mut startup = Self {
             ctx: ctx.clone(),
@@ -479,7 +665,7 @@ impl Startup {
             settings_open: false,
         };
         // An `--isolated` run only reads; it never moves or registers tasks.
-        if cfg!(windows) {
+        if SUPPORTED {
             startup.start(if crate::isolated() {
                 Job::Refresh
             } else {
@@ -511,7 +697,7 @@ impl Startup {
         let regained = focused && !self.was_focused;
         self.was_focused = focused;
 
-        if !cfg!(windows) || self.job.is_some() {
+        if !SUPPORTED || self.job.is_some() {
             return;
         }
         let age = self.checked_at.map(|at| at.elapsed());
@@ -788,6 +974,76 @@ fn reveal_in_explorer(path: &str) {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod linux_impl {
+    use std::path::{Path, PathBuf};
+
+    use anyhow::{Context as _, Result, bail};
+
+    use super::{DESKTOP_FILE, Job, JobResult, desktop_entry, parse_desktop_entry, snapshot_of};
+
+    pub fn run(job: Job) -> JobResult {
+        let path = entry_path();
+        let outcome = path
+            .as_deref()
+            .context("could not find the home folder")
+            .and_then(|path| match job {
+                Job::Migrate | Job::Refresh => Ok(()),
+                Job::Enable { minimized } | Job::Repoint { minimized } => write(path, minimized),
+                Job::Disable => remove(path),
+            });
+        JobResult {
+            job,
+            outcome: outcome.map(|()| None).map_err(|e| format!("{e:#}")),
+            snapshot: snapshot_of(
+                path.and_then(|path| std::fs::read_to_string(path).ok())
+                    .map(|text| parse_desktop_entry(&text)),
+            ),
+        }
+    }
+
+    /// `$XDG_CONFIG_HOME/autostart`, `~/.config/autostart` when unset (the
+    /// specification ignores a relative one).
+    fn entry_path() -> Option<PathBuf> {
+        let absolute = |name| {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        let config =
+            absolute("XDG_CONFIG_HOME").or_else(|| Some(absolute("HOME")?.join(".config")))?;
+        Some(config.join("autostart").join(DESKTOP_FILE))
+    }
+
+    pub(super) fn write(path: &Path, minimized: bool) -> Result<()> {
+        let exe = std::env::current_exe().context("could not find the running executable")?;
+        let exe = exe
+            .to_str()
+            .context("the app's path is not readable text")?;
+        // What Linux says of a running file an update has replaced.
+        let exe = exe.strip_suffix(" (deleted)").unwrap_or(exe);
+        if exe.contains(['\n', '\r']) {
+            bail!("the app's path has a line break in it");
+        }
+        let folder = path.parent().context("no autostart folder")?;
+        std::fs::create_dir_all(folder).with_context(|| format!("could not create {folder:?}"))?;
+        std::fs::write(path, desktop_entry(exe, minimized))
+            .with_context(|| format!("could not write {path:?}"))?;
+        tracing::info!("startup entry written to {path:?}");
+        Ok(())
+    }
+
+    /// Remove the entry. One that is not there is fine.
+    pub(super) fn remove(path: &Path) -> Result<()> {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(e).with_context(|| format!("could not remove {path:?}"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 #[cfg(windows)]
 mod windows_impl {
     use std::os::windows::process::CommandExt;
@@ -803,7 +1059,7 @@ mod windows_impl {
 
     use super::{
         IRMINSUL_TASK_NAME, Job, JobResult, RegisteredTask, Snapshot, TASK_NAME, clean_exe_path,
-        decode_task_xml, parse_task_xml, startup_warning, task_xml, utf16le_with_bom,
+        decode_task_xml, parse_task_xml, task_xml, utf16le_with_bom,
     };
 
     /// `CREATE_NO_WINDOW`: schtasks and whoami are console programs, and a
@@ -861,57 +1117,10 @@ mod windows_impl {
     }
 
     fn snapshot() -> Snapshot {
-        let task = query_task(TASK_NAME).unwrap_or_else(|e| {
+        super::snapshot_of(query_task(TASK_NAME).unwrap_or_else(|e| {
             tracing::warn!("could not read the {TASK_NAME} task: {e:#}");
             None
-        });
-        let enabled = task.as_ref().is_some_and(|task| task.enabled);
-        let minimized = task.as_ref().is_some_and(|task| task.minimized);
-        let registered = task
-            .and_then(|task| task.command)
-            .map(|command| clean_exe_path(&command));
-        let current = std::env::current_exe()
-            .ok()
-            .map(|exe| clean_exe_path(&exe.display().to_string()));
-
-        let registered_modified = registered
-            .as_deref()
-            .and_then(|path| std::fs::metadata(path).ok())
-            .filter(|metadata| metadata.is_file())
-            .and_then(|metadata| metadata.modified().ok())
-            .map(|modified| {
-                chrono::DateTime::<chrono::Local>::from(modified)
-                    .format(&format!("%Y-%m-%d {}", crate::clock::hm()))
-                    .to_string()
-            });
-        let registered_exists = registered
-            .as_deref()
-            .is_some_and(|path| Path::new(path).is_file());
-        let warning = current.as_deref().and_then(|current| {
-            startup_warning(
-                enabled,
-                registered.as_deref().map(canonical).as_deref(),
-                &canonical(current),
-                registered_exists,
-            )
-        });
-
-        Snapshot {
-            enabled,
-            minimized,
-            warning,
-            registered,
-            registered_modified,
-            current,
-        }
-    }
-
-    /// The final path of an existing file (links and 8.3 names resolved), or
-    /// the path as given.
-    fn canonical(path: &str) -> String {
-        std::fs::canonicalize(path)
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|_| path.to_string())
+        }))
     }
 
     /// The task `name` in the root folder, or `None` when there is none.
@@ -1247,6 +1456,55 @@ mod tests {
             task.command.as_deref(),
             Some(r#""D:\Apps\Teyvatme\teyvatme.exe""#)
         );
+    }
+
+    #[test]
+    fn the_linux_entry_reads_back_whatever_the_path_holds() {
+        for exe in [
+            "/opt/teyvatme",
+            "/home/player01/My Apps/teyvatme",
+            r#"/home/player01/50% "off" $HOME `x` back\slash/teyvatme"#,
+        ] {
+            for minimized in [false, true] {
+                let task = parse_desktop_entry(&desktop_entry(exe, minimized));
+                assert_eq!(task.command.as_deref(), Some(exe));
+                assert_eq!((task.enabled, task.minimized), (true, minimized), "{exe}");
+            }
+        }
+        // The spec's own form: each escape's backslash doubled in the file.
+        assert!(desktop_entry("/a$b", false).contains(r#"Exec="/a\\$b""#));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_linux_entry_is_written_for_this_exe_and_removed() {
+        let home = tempfile::tempdir().unwrap();
+        // The folder isn't there on a fresh account.
+        let path = home.path().join("autostart").join(DESKTOP_FILE);
+        linux_impl::write(&path, true).unwrap();
+        let task = parse_desktop_entry(&std::fs::read_to_string(&path).unwrap());
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(task.command.as_deref(), exe.to_str());
+        assert!(task.enabled && task.minimized);
+        let snapshot = snapshot_of(Some(task));
+        assert!(snapshot.enabled && snapshot.minimized && snapshot.warning.is_none());
+        linux_impl::remove(&path).unwrap();
+        assert!(!path.exists());
+        linux_impl::remove(&path).unwrap();
+    }
+
+    #[test]
+    fn a_linux_entry_switched_off_by_the_desktop_is_off() {
+        let entry = desktop_entry("/opt/teyvatme", true);
+        assert!(!parse_desktop_entry(&format!("{entry}Hidden=true\n")).enabled);
+        let gnome = entry.replace("enabled=true", "enabled=false");
+        assert!(!parse_desktop_entry(&gnome).enabled);
+        assert!(!parse_desktop_entry("").enabled);
+        // Another group's keys are not the entry's.
+        let other = format!("{entry}[Desktop Action x]\nExec=/bin/false\nHidden=true\n");
+        let task = parse_desktop_entry(&other);
+        assert_eq!(task.command.as_deref(), Some("/opt/teyvatme"));
+        assert!(task.enabled);
     }
 
     #[test]
